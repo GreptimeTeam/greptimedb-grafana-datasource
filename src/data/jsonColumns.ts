@@ -1,3 +1,5 @@
+import { JsonPathRef } from 'types/queryBuilder';
+
 /**
  * Shared helpers for GreptimeDB JSON / JSON2 columns.
  *
@@ -7,11 +9,6 @@
  * rather than flattened column identifiers.
  */
 
-export type JsonPathRef = {
-  column: string;
-  key: string;
-};
-
 /** True for Greptime Json / Json2 (DESC may return mixed casing). */
 export function isJsonColumnType(type: string | undefined | null): boolean {
   if (!type) {
@@ -20,25 +17,31 @@ export function isJsonColumnType(type: string | undefined | null): boolean {
   return type.toLowerCase().startsWith('json');
 }
 
+/**
+ * True for JSON/JSON2 parent columns and sampled JSON path suggestions.
+ * These are only supported in SELECT and WHERE, so GROUP BY / ORDER BY /
+ * aggregate pickers must exclude them.
+ */
+export function isJsonLikeColumn(column: { type?: string; jsonPath?: unknown }): boolean {
+  return Boolean(column.jsonPath) || isJsonColumnType(column.type);
+}
+
 export function escapeJson2Key(key: string): string {
   return key.replace(/"/g, '""');
 }
 
 /**
  * SQL expression for a JSON2 object key with an explicit cast.
- * Always quotes the key so OTel dotted names are literal keys, not nested paths.
+ * Always quotes both column and key so OTel dotted names are literal keys,
+ * not nested paths, and reserved-word column names stay valid.
  */
 export function formatJson2PathSql(column: string, key: string, castType: string): string {
-  const col = needsIdentifierQuotes(column) ? `"${column.replace(/"/g, '""')}"` : column;
+  const col = `"${column.replace(/"/g, '""')}"`;
   return `${col}."${escapeJson2Key(key)}"::${castType}`;
 }
 
-function needsIdentifierQuotes(id: string): boolean {
-  return !/^[a-z_][a-z0-9_]*$/.test(id);
-}
-
-/** Map Grafana/Greptime column type + operator to a Greptime cast target. */
-export function jsonPathCastType(columnType: string | undefined, operator?: string): string {
+/** Map Grafana/Greptime column type to a Greptime cast target. */
+export function jsonPathCastType(columnType: string | undefined): string {
   const t = (columnType || '').toLowerCase();
   if (t.includes('bool')) {
     return 'BOOLEAN';
@@ -56,15 +59,6 @@ export function jsonPathCastType(columnType: string | undefined, operator?: stri
     }
     return 'BIGINT';
   }
-  // Inequality on untyped paths still needs a numeric cast when the UI treats them as numbers.
-  if (
-    operator === '<' ||
-    operator === '<=' ||
-    operator === '>' ||
-    operator === '>='
-  ) {
-    return 'DOUBLE';
-  }
   return 'STRING';
 }
 
@@ -74,7 +68,7 @@ export function jsonPathCastType(columnType: string | undefined, operator?: stri
  */
 export function parseJsonPathFromFieldName(
   fieldName: string,
-  jsonParentColumns: Array<{ name: string; type?: string }>
+  jsonParentColumns: ReadonlyArray<{ name: string; type?: string }>
 ): JsonPathRef | undefined {
   if (!fieldName?.trim()) {
     return undefined;
@@ -99,7 +93,7 @@ export function parseJsonPathFromFieldName(
  */
 export function resolveJsonPath(
   fieldName: string,
-  columns: Array<{ name: string; type?: string; jsonPath?: JsonPathRef }>,
+  columns: ReadonlyArray<{ name: string; type?: string; jsonPath?: JsonPathRef }>,
   existing?: JsonPathRef
 ): JsonPathRef | undefined {
   if (existing?.column && existing.key) {

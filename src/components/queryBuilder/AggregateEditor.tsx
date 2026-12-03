@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { SelectableValue } from '@grafana/data';
 import { InlineFormLabel, Select, Button, Input, HorizontalGroup } from '@grafana/ui';
 import { AggregateColumn, AggregateType, TableColumn } from 'types/queryBuilder';
+import { isJsonLikeColumn } from 'data/jsonColumns';
 import labels from 'labels';
 import { selectors } from 'selectors';
 import { styles } from 'styles';
@@ -98,7 +99,10 @@ const allColumnName = '*';
 export const AggregateEditor = (props: AggregateEditorProps) => {
   const { allColumns, aggregates, onAggregatesChange } = props;
   const { label, tooltip, addLabel } = labels.components.AggregatesEditor;
-  const columnOptions: Array<SelectableValue<string>> = allColumns.map(c => ({ label: c.label || c.name, value: c.name }));
+  // JSON/JSON2 paths are not supported inside aggregate functions.
+  const columnOptions: Array<SelectableValue<string>> = allColumns
+    .filter(c => !isJsonLikeColumn(c))
+    .map(c => ({ label: c.label || c.name, value: c.name }));
   columnOptions.push({ label: allColumnName, value: allColumnName });
 
   const addAggregate = () => {

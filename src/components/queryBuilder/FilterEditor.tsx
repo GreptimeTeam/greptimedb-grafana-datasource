@@ -40,6 +40,7 @@ const filterOperators: Array<SelectableValue<FilterOperator>> = [
   { value: FilterOperator.NotIn, label: 'NOT IN' },
   { value: FilterOperator.IsNull, label: 'IS NULL' },
   { value: FilterOperator.IsNotNull, label: 'IS NOT NULL' },
+  { value: FilterOperator.IsNullOrEmpty, label: 'IS NULL OR EMPTY' },
 ];
 const standardTimeOptions: Array<SelectableValue<string>> = [
   { value: 'today()', label: 'TODAY' },
@@ -284,6 +285,7 @@ export const FilterEditor = (props: {
           FilterOperator.NotIn,
           FilterOperator.IsNull,
           FilterOperator.IsNotNull,
+          FilterOperator.IsNullOrEmpty,
           FilterOperator.Equals,
           FilterOperator.NotEquals,
           FilterOperator.IsEmpty,
@@ -305,7 +307,7 @@ export const FilterEditor = (props: {
     const selectingJsonParent = !jsonPath && matchingField && isJsonColumnType(matchingField.type) && !matchingField.jsonPath;
     const filterData = {
       key: jsonPath ? `${jsonPath.column}.${jsonPath.key}` : matchingField?.name || fieldName,
-      type: matchingField?.type || (jsonPath ? 'String' : 'String'),
+      type: matchingField?.type || 'String',
       label: matchingField?.label,
       jsonPath: selectingJsonParent ? undefined : jsonPath,
     };
@@ -370,13 +372,13 @@ export const FilterEditor = (props: {
     const trimmed = jsonKey.trim();
     const parentType = jsonParentColumns.find((f) => f.name === column)?.type || filter.type;
     const keepTyped = utils.isNumberType(filter.type) || utils.isBooleanType(filter.type);
-    const newFilter: Filter = {
+    const newFilter = {
       ...filter,
       // Parent alone until a key is entered — avoids generating col."" SQL.
       key: trimmed ? `${column}.${trimmed}` : column,
       type: trimmed ? (keepTyped ? filter.type : 'String') : parentType,
       jsonPath: trimmed ? { column, key: trimmed } : undefined,
-    };
+    } as Filter;
     onFilterChange(index, newFilter);
   };
   const onFilterOperatorChange = (operator: FilterOperator) => {
@@ -413,7 +415,14 @@ export const FilterEditor = (props: {
         isOpen={isOpen}
         onOpenMenu={() => setIsOpen(true)}
         onCloseMenu={() => setIsOpen(false)}
-        onChange={(e) => onFilterNameChange(e.value!)}
+        onChange={(e) => {
+          if (!e?.value) {
+            // Clear button: drop the filter rather than dereferencing null.
+            removeFilter(index);
+            return;
+          }
+          onFilterNameChange(e.value);
+        }}
         allowCustomValue
         isClearable
         menuPlacement={'bottom'}
@@ -437,7 +446,7 @@ export const FilterEditor = (props: {
           width={40}
           className={styles.Common.inlineSelect}
           options={mapKeyOptions}
-          onChange={e => onFilterMapKeyChange(e.value!)}
+          onChange={e => onFilterMapKeyChange(e?.value ?? '')}
           allowCustomValue
           isClearable
           menuPlacement={'bottom'}

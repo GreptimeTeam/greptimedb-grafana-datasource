@@ -53,7 +53,7 @@ describe('SQL Generator', () => {
 
     const sql = generateSql(opts);
     expect(sql).toEqual(
-      'SELECT resource_attributes."service.version"::STRING as "resource_attributes.service.version" FROM "public"."opentelemetry_traces" LIMIT 1000'
+      'SELECT "resource_attributes"."service.version"::STRING as "resource_attributes.service.version" FROM "public"."opentelemetry_traces" LIMIT 1000'
     );
   });
 
@@ -584,7 +584,7 @@ describe('SQL Generator', () => {
           filterType: 'custom',
           hint: ColumnHint.TraceParentSpanId,
           key: '',
-          operator: FilterOperator.IsNull,
+          operator: FilterOperator.IsNullOrEmpty,
           type: 'string',
         },
         {
@@ -621,7 +621,7 @@ describe('SQL Generator', () => {
       'SELECT "TraceId" as "traceID", "ServiceName" as "serviceName", "SpanName" as "operationName",',
       '"Timestamp" as "startTime", FLOOR("Duration" * 0.000001) AS "duration"',
       'FROM "default"."otel_traces" WHERE ( $__timeFilter("Timestamp") )',
-      'AND ( "ParentSpanId" IS NULL ) AND ( "Duration" > 0 ) ORDER BY "Timestamp" DESC, "Duration" DESC LIMIT 1000'
+      'AND ( "ParentSpanId" IS NULL OR "ParentSpanId" = \'\' ) AND ( "Duration" > 0 ) ORDER BY "Timestamp" DESC, "Duration" DESC LIMIT 1000'
     ];
 
     const sql = generateSql(opts);
@@ -699,7 +699,7 @@ describe('getColumnIdentifier', () => {
         alias: 'resource_attributes.service.version',
         jsonPath: { column: 'resource_attributes', key: 'service.version' },
       },
-      expected: `resource_attributes."service.version"::STRING as "resource_attributes.service.version"`,
+      expected: `"resource_attributes"."service.version"::STRING as "resource_attributes.service.version"`,
     },
     {
       input: {
@@ -707,7 +707,7 @@ describe('getColumnIdentifier', () => {
         type: 'Int64',
         jsonPath: { column: 'span_attributes', key: 'gen_ai.usage.input_tokens' },
       },
-      expected: `span_attributes."gen_ai.usage.input_tokens"::BIGINT as "span_attributes.gen_ai.usage.input_tokens"`,
+      expected: `"span_attributes"."gen_ai.usage.input_tokens"::BIGINT as "span_attributes.gen_ai.usage.input_tokens"`,
     },
   ];
 
@@ -884,8 +884,24 @@ describe('getFilters', () => {
     } as QueryBuilderOptions;
     const sql = _testExports.getFilters(options);
     expect(sql).toEqual(
-      `( span_attributes."gen_ai.system"::STRING = 'openai' ) AND ( span_attributes."gen_ai.usage.input_tokens"::BIGINT > 10 )`
+      `( "span_attributes"."gen_ai.system"::STRING = 'openai' ) AND ( "span_attributes"."gen_ai.usage.input_tokens"::BIGINT > 10 )`
     );
+  });
+
+  it('emits NULL OR empty for IsNullOrEmpty filters', () => {
+    const options = {
+      filters: [
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'parent_span_id',
+          operator: FilterOperator.IsNullOrEmpty,
+          type: 'String',
+        },
+      ],
+    } as QueryBuilderOptions;
+    const sql = _testExports.getFilters(options);
+    expect(sql).toEqual(`( "parent_span_id" IS NULL OR "parent_span_id" = '' )`);
   });
 
   it('keeps flattened v1 column identifiers without jsonPath', () => {

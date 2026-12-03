@@ -99,9 +99,6 @@ interface TableColumnPickListItem {
 }
 
 /**
- * Represents a column retrieved from GreptimeDB
- */
-/**
  * Marks a synthetic column that maps to a GreptimeDB JSON2 object key
  * (e.g. span_attributes."gen_ai.system").
  */
@@ -110,6 +107,9 @@ export interface JsonPathRef {
   key: string;
 }
 
+/**
+ * Represents a column retrieved from GreptimeDB
+ */
 export interface TableColumn {
   name: string;
   type: string;
@@ -209,6 +209,12 @@ export enum FilterOperator {
 
   IsNull = 'IS NULL',
   IsNotNull = 'IS NOT NULL',
+  /**
+   * Matches NULL or the empty string. GreptimeDB trace tables define
+   * parent_span_id as STRING NULL, and different writers store a root span's
+   * missing parent as either NULL or ''; this predicate covers both.
+   */
+  IsNullOrEmpty = 'IS NULL OR EMPTY',
   Equals = '=',
   NotEquals = '!=',
   LessThan = '<',
@@ -269,7 +275,11 @@ export interface CommonFilterProps {
 }
 
 export interface NullFilter extends CommonFilterProps {
-  operator: FilterOperator.IsAnything | FilterOperator.IsNull | FilterOperator.IsNotNull;
+  operator:
+    | FilterOperator.IsAnything
+    | FilterOperator.IsNull
+    | FilterOperator.IsNotNull
+    | FilterOperator.IsNullOrEmpty;
 }
 
 export interface BooleanFilter extends CommonFilterProps {

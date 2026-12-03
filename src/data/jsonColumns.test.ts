@@ -22,7 +22,7 @@ describe('isJsonColumnType', () => {
 describe('formatJson2PathSql', () => {
   it('quotes dotted OTel keys and casts', () => {
     expect(formatJson2PathSql('span_attributes', 'gen_ai.system', 'STRING')).toBe(
-      'span_attributes."gen_ai.system"::STRING'
+      '"span_attributes"."gen_ai.system"::STRING'
     );
   });
 
@@ -39,8 +39,8 @@ describe('jsonPathCastType', () => {
     expect(jsonPathCastType('String')).toBe('STRING');
   });
 
-  it('uses DOUBLE for inequality operators on unknown types', () => {
-    expect(jsonPathCastType('String', '>')).toBe('DOUBLE');
+  it('keeps STRING for untyped keys regardless of operator', () => {
+    expect(jsonPathCastType('String')).toBe('STRING');
   });
 });
 

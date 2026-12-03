@@ -285,19 +285,29 @@ waterfall view for both GreptimeDB trace models:
 No need to manually enumerate every attribute column. Detection is automatic
 from the query result shape; there is no v1/v2 toggle in the UI.
 
+Root spans are selected with `parent_span_id IS NULL OR parent_span_id = ''`,
+because GreptimeDB trace tables define that column as `STRING NULL` and writers
+may store a missing parent as either NULL or the empty string.
+
 #### Filtering JSON / JSON2 keys
 
 In Query Builder filters, JSON2 columns (e.g. Trace v2 `span_attributes`) are
 sampled for outermost keys and offered as suggestions. You can also pick the
 JSON column (e.g. `span_attributes`) and type/edit the key in the adjacent text
 box (e.g. `gen_ai.system`) — the key field stays editable. Sampling is
-best-effort (`LIMIT 1000`) and may miss rare keys. Generated SQL:
+best-effort (`LIMIT 200`) and may miss rare keys; current GreptimeDB releases do
+not expose `distinctJSONPathsAndTypes()`, so the same sampling path is used for
+both `Json` and `Json2` columns. Generated SQL:
 
 ```sql
-span_attributes."gen_ai.system"::STRING = 'openai'
+"span_attributes"."gen_ai.system"::STRING = 'openai'
 ```
 
 Flattened v1 column filters are unchanged.
+
+JSON / JSON2 columns and their sampled keys are intentionally **not** offered in
+`GROUP BY`, `ORDER BY`, or aggregate pickers: these clauses do not yet emit the
+`column."key"` expression, so exposing them there would generate invalid SQL.
 
 ## SQL Macros
 

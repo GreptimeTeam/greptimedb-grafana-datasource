@@ -1,7 +1,7 @@
 import { renderHook } from '@testing-library/react';
 import { useTraceDefaultsOnMount, useOtelColumns, useDefaultFilters } from './traceQueryBuilderHooks';
 import { mockDatasource } from '__mocks__/datasource';
-import { ColumnHint, QueryBuilderOptions, SelectedColumn } from 'types/queryBuilder';
+import { ColumnHint, FilterOperator, QueryBuilderOptions, SelectedColumn } from 'types/queryBuilder';
 import { setOptions } from 'hooks/useBuilderOptionsState';
 import otel from 'otel';
 
@@ -114,6 +114,15 @@ describe('useDefaultFilters', () => {
     };
     expect(builderOptionsDispatch).toHaveBeenCalledTimes(1);
     expect(builderOptionsDispatch).toHaveBeenCalledWith(expect.objectContaining(setOptions(expectedOptions)));
+  });
+
+  it('filters root spans with NULL or empty parent_span_id', () => {
+    const builderOptionsDispatch = jest.fn();
+    renderHook(() => useDefaultFilters('timeseries', false, true, builderOptionsDispatch));
+
+    const action = builderOptionsDispatch.mock.calls[0][0];
+    const parentFilter = action.payload.filters.find((f: any) => f.hint === ColumnHint.TraceParentSpanId);
+    expect(parentFilter.operator).toBe(FilterOperator.IsNullOrEmpty);
   });
 
   it('should not call builderOptionsDispatch when query is not new', async () => {

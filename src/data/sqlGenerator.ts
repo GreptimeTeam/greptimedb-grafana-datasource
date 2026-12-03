@@ -681,7 +681,7 @@ const getFilters = (options: QueryBuilderOptions): string => {
 
     const jsonPath = filter.jsonPath;
     if (jsonPath?.column && jsonPath.key) {
-      column = formatJson2PathSql(jsonPath.column, jsonPath.key, jsonPathCastType(type, filter.operator));
+      column = formatJson2PathSql(jsonPath.column, jsonPath.key, jsonPathCastType(type));
     } else {
       // Quote plain identifiers to preserve case (e.g. "aUTEM"),
       // but avoid touching expressions, dotted paths, or already-quoted names.
@@ -723,7 +723,11 @@ const getFilters = (options: QueryBuilderOptions): string => {
 
     let operator: string = filter.operator;
     let negate = false;
-    if (filter.operator === FilterOperator.IsEmpty || filter.operator === FilterOperator.IsNotEmpty) {
+    if (
+      filter.operator === FilterOperator.IsEmpty ||
+      filter.operator === FilterOperator.IsNotEmpty ||
+      filter.operator === FilterOperator.IsNullOrEmpty
+    ) {
       operator = '';
     } else if (filter.operator === FilterOperator.NotMatchesTerm) {
       operator = FilterOperator.MatchesTerm;
@@ -749,6 +753,9 @@ const getFilters = (options: QueryBuilderOptions): string => {
 
     if (isNullFilter(filter.operator)) {
       // empty
+    } else if (filter.operator === FilterOperator.IsNullOrEmpty) {
+      // Root spans may store a missing parent as NULL or ''. Cover both.
+      filterParts.push(`IS NULL OR ${column} = ''`);
     } else if (filter.operator === FilterOperator.IsEmpty) {
       filterParts.push(`= ''`);
     } else if (filter.operator === FilterOperator.IsNotEmpty) {

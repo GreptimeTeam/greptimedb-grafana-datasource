@@ -69,16 +69,24 @@ func TransformTraceDetailFrame(frame *data.Frame, columns []BuilderColumn, durat
 	for _, n := range serviceTagNames {
 		knownSet[strings.ToLower(n)] = true
 	}
+	// Collect first, then sort: ranging a map is unordered, which would make tag
+	// order (and tests) non-deterministic when several columns are discovered.
+	var discoveredTags, discoveredServiceTags []string
 	for name := range knownNames {
 		lower := strings.ToLower(name)
-		if !knownSet[lower] {
-			if strings.HasPrefix(lower, "span_attributes.") {
-				tagNames = append(tagNames, name)
-			} else if strings.HasPrefix(lower, "resource_attributes.") {
-				serviceTagNames = append(serviceTagNames, name)
-			}
+		if knownSet[lower] {
+			continue
+		}
+		if strings.HasPrefix(lower, "span_attributes.") {
+			discoveredTags = append(discoveredTags, name)
+		} else if strings.HasPrefix(lower, "resource_attributes.") {
+			discoveredServiceTags = append(discoveredServiceTags, name)
 		}
 	}
+	sort.Strings(discoveredTags)
+	sort.Strings(discoveredServiceTags)
+	tagNames = append(tagNames, discoveredTags...)
+	serviceTagNames = append(serviceTagNames, discoveredServiceTags...)
 
 	traceIDField := findTraceField(fieldByName, columns, hintTraceID, "traceID", "trace_id")
 	spanIDField := findTraceField(fieldByName, columns, hintTraceSpanID, "spanID", "span_id")

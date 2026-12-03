@@ -58,6 +58,13 @@ import { collectJsonObjectKeys, isJsonColumnType } from './jsonColumns';
 import { pluginVersion } from 'utils/version';
 import LogsContextPanel from 'components/LogsContextPanel';
 
+/**
+ * Number of rows sampled per JSON / JSON2 column to discover keys. Current
+ * GreptimeDB releases do not expose distinctJSONPathsAndTypes(), so keys are
+ * collected client-side; keep this small to bound Explore schema-load cost.
+ */
+const JSON_KEY_SAMPLE_LIMIT = 200;
+
 /** Prefer Greptime/Grafana fetch error bodies over an empty Error.message ("Unknown error"). */
 function formatQueryError(error: any): string {
   if (!error) {
@@ -717,14 +724,20 @@ export class Datasource
   }
 
   /**
-   * Best-effort JSON / JSON2 key suggestions by sampling recent rows.
-   * Greptime JSON2 does not support json_object_keys() on Struct values, so we
-   * SELECT the column and collect outermost keys client-side. May miss rare keys.
+   * Best-effort JSON / JSON2 key suggestions by sampling a small number of rows.
+   * Current GreptimeDB releases do not expose distinctJSONPathsAndTypes()/arrayJoin
+   * (and JSON2 Struct keys are not enumerable server-side), so keys are collected
+   * client-side. May miss rare keys.
    */
-  async fetchPathsForJSONColumns(database: string | undefined, table: string, jsonColumnName: string): Promise<TableColumn[]> {
+  async fetchPathsForJSONColumns(
+    database: string | undefined,
+    table: string,
+    jsonColumnName: string
+  ): Promise<TableColumn[]> {
     const prefix = Boolean(database) ? `"${database}".` : '';
     const quotedCol = `"${String(jsonColumnName).replace(/"/g, '""')}"`;
-    const rawSql = `SELECT ${quotedCol} FROM ${prefix}"${table}" LIMIT 1000`;
+
+    const rawSql = `SELECT ${quotedCol} FROM ${prefix}"${table}" LIMIT ${JSON_KEY_SAMPLE_LIMIT}`;
     try {
       const frame = await this.runQuery({ rawSql });
       if (!frame.fields?.length) {
@@ -736,7 +749,7 @@ export class Datasource
         if (!row) {
           continue;
         }
-        // DataFrameView rows are objects keyed by field name, or array-like.
+        // DataFrameView rows expose both field-name and positional access.
         const cell = row[jsonColumnName] ?? row[0];
         if (cell != null) {
           cells.push(cell);
@@ -759,7 +772,7 @@ export class Datasource
       return [];
     }
   }
-  
+
   /**
    * Fetches column suggestions from the table schema.
    */

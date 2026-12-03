@@ -57,7 +57,7 @@ export const isStringType = (type: string): boolean => {
   return !(isBooleanType(type) || isNumberType(type) || isDateType(type));
 };
 export const isNullFilter = (filter: Filter): filter is NullFilter => {
-  return [FilterOperator.IsNull, FilterOperator.IsNotNull].includes(filter.operator);
+  return [FilterOperator.IsNull, FilterOperator.IsNotNull, FilterOperator.IsNullOrEmpty].includes(filter.operator);
 };
 export const isBooleanFilter = (filter: Filter): filter is BooleanFilter => {
   return isBooleanType(filter.type);

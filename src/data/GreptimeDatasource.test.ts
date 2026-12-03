@@ -244,7 +244,7 @@ describe('GreptimeDatasource', () => {
       const frame = arrayToDataFrame([{ jsonCol: JSON.stringify({ 'a.b.c': 1 }) }]);
       const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
       await ds.fetchPathsForJSONColumns('db_name', 'table_name', 'jsonCol');
-      const expected = { rawSql: 'SELECT "jsonCol" FROM "db_name"."table_name" LIMIT 1000' };
+      const expected = { rawSql: 'SELECT "jsonCol" FROM "db_name"."table_name" LIMIT 200' };
 
       expect(spyOnQuery).toHaveBeenCalledWith(
         expect.objectContaining({ targets: expect.arrayContaining([expect.objectContaining(expected)]) })
@@ -256,7 +256,7 @@ describe('GreptimeDatasource', () => {
       const frame = arrayToDataFrame([{ jsonCol: '{}' }]);
       const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
       await ds.fetchPathsForJSONColumns('', 'table_name', 'jsonCol');
-      const expected = { rawSql: 'SELECT "jsonCol" FROM "table_name" LIMIT 1000' };
+      const expected = { rawSql: 'SELECT "jsonCol" FROM "table_name" LIMIT 200' };
 
       expect(spyOnQuery).toHaveBeenCalledWith(
         expect.objectContaining({ targets: expect.arrayContaining([expect.objectContaining(expected)]) })
@@ -268,7 +268,7 @@ describe('GreptimeDatasource', () => {
       const frame = arrayToDataFrame([{ jsonCol: '{}' }]);
       const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
       await ds.fetchPathsForJSONColumns('', 'table.name', 'jsonCol');
-      const expected = { rawSql: 'SELECT "jsonCol" FROM "table.name" LIMIT 1000' };
+      const expected = { rawSql: 'SELECT "jsonCol" FROM "table.name" LIMIT 200' };
 
       expect(spyOnQuery).toHaveBeenCalledWith(
         expect.objectContaining({ targets: expect.arrayContaining([expect.objectContaining(expected)]) })

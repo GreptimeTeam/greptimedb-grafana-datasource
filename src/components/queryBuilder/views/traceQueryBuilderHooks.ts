@@ -99,12 +99,12 @@ export const useDefaultFilters = (table: string, isTraceIdMode: boolean, isNewQu
       } as DateFilterWithoutValue, // Filter to dashboard time range
       {
         type: 'string',
-        operator: FilterOperator.IsNull,
+        operator: FilterOperator.IsNullOrEmpty,
         filterType: 'custom',
         key: '',
         hint: ColumnHint.TraceParentSpanId,
         condition: 'AND',
-      } as NullFilter, // Only show top level spans (parent_span_id is NULL in GreptimeDB)
+      } as NullFilter, // Only show top level spans (parent_span_id is NULL or '' in GreptimeDB)
       {
         type: 'UInt64',
         operator: FilterOperator.GreaterThan,
