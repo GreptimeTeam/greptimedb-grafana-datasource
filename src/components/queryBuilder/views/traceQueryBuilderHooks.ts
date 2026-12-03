@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Datasource } from 'data/GreptimeDatasource';
 import otel from 'otel';
-import { ColumnHint, DateFilterWithoutValue, Filter, FilterOperator, NumberFilter, OrderBy, OrderByDirection, QueryBuilderOptions, SelectedColumn, StringFilter } from 'types/queryBuilder';
+import { ColumnHint, DateFilterWithoutValue, Filter, FilterOperator, NullFilter, NumberFilter, OrderBy, OrderByDirection, QueryBuilderOptions, SelectedColumn, StringFilter } from 'types/queryBuilder';
 import { BuilderOptionsReducerAction, setOptions } from 'hooks/useBuilderOptionsState';
 
 /**
@@ -99,13 +99,12 @@ export const useDefaultFilters = (table: string, isTraceIdMode: boolean, isNewQu
       } as DateFilterWithoutValue, // Filter to dashboard time range
       {
         type: 'string',
-        operator: FilterOperator.IsEmpty,
+        operator: FilterOperator.IsNull,
         filterType: 'custom',
         key: '',
         hint: ColumnHint.TraceParentSpanId,
         condition: 'AND',
-        value: ''
-      } as StringFilter, // Only show top level spans
+      } as NullFilter, // Only show top level spans (parent_span_id is NULL in GreptimeDB)
       {
         type: 'UInt64',
         operator: FilterOperator.GreaterThan,

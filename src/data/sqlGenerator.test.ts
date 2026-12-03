@@ -561,9 +561,8 @@ describe('SQL Generator', () => {
           filterType: 'custom',
           hint: ColumnHint.TraceParentSpanId,
           key: '',
-          operator: FilterOperator.IsEmpty,
+          operator: FilterOperator.IsNull,
           type: 'string',
-          value: ''
         },
         {
           condition: 'AND',
@@ -598,8 +597,8 @@ describe('SQL Generator', () => {
     const expectedSqlParts = [
       'SELECT "TraceId" as "traceID", "ServiceName" as "serviceName", "SpanName" as "operationName",',
       '"Timestamp" as "startTime", FLOOR("Duration" * 0.000001) AS "duration"',
-      'FROM "default"."otel_traces" WHERE ( "Timestamp" >= $__fromTime AND "Timestamp" <= $__toTime )',
-      'AND ( "ParentSpanId" = \'\' ) AND ( "Duration" > 0 ) ORDER BY "Timestamp" DESC, "Duration" DESC LIMIT 1000'
+      'FROM "default"."otel_traces" WHERE ( $__timeFilter("Timestamp") )',
+      'AND ( "ParentSpanId" IS NULL ) AND ( "Duration" > 0 ) ORDER BY "Timestamp" DESC, "Duration" DESC LIMIT 1000'
     ];
 
     const sql = generateSql(opts);
