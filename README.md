@@ -57,25 +57,15 @@ docker run -p 3000:3000 greptime/grafana-greptimedb:latest
 
 You can log in Grafana by visiting http://localhost:3000. The default username and password are both set to admin.
 
-## Included Dashboards
+## Example Dashboards
 
-The plugin ships with two dashboards (same pattern as the ClickHouse
-datasource). After you configure a GreptimeDB data source:
-
-1. Open **Connections → Data sources →** your GreptimeDB instance
-2. Open the **Dashboards** tab
-3. Click **Import** next to a dashboard
-
-Included dashboards:
-
-- **GreptimeDB - OTel Min Demo**
-- **GenAI Observability**
-
-![GenAI Observability](screenshots/genai-observability.jpg)
-
-Sample data for these dashboards can be written into GreptimeDB via the
+For a full GenAI / OTel example (sample data, Flow aggregations, and Grafana
+dashboards), use
 [genai-observability](https://github.com/GreptimeTeam/demo-scene/tree/main/genai-observability)
-demo in [demo-scene](https://github.com/GreptimeTeam/demo-scene).
+in [demo-scene](https://github.com/GreptimeTeam/demo-scene).
+
+That stack installs this GreptimeDB Grafana plugin and uses it for SQL panels
+and the trace waterfall (plus Prometheus for a few OTel histogram panels).
 
 
 ## Connection Settings
