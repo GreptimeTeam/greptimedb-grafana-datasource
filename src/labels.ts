@@ -312,7 +312,8 @@ export default {
       label: 'Filters',
       tooltip: `List of filters`,
       addLabel: 'Filter',
-      mapKeyPlaceholder: 'map key'
+      mapKeyPlaceholder: 'map key',
+      jsonKeyPlaceholder: 'JSON key (e.g. gen_ai.system)',
     },
     GroupByEditor: {
       label: 'Group By',

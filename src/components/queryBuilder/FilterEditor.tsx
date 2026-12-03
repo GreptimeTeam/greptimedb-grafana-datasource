@@ -7,6 +7,7 @@ import labels from 'labels';
 import { styles } from 'styles';
 import { Datasource } from 'data/GreptimeDatasource';
 import useUniqueMapKeys from 'hooks/useUniqueMapKeys';
+import { isJsonColumnType, parseJsonPathFromFieldName } from 'data/jsonColumns';
 import { validateUserFilters } from './filterValidator';
 
 const boolValues: Array<SelectableValue<boolean>> = [
@@ -214,6 +215,13 @@ export const FilterEditor = (props: {
     mapKeyOptions.push({ label: filter.mapKey, value: filter.mapKey });
   }
 
+  const jsonParentColumns = fieldsList.filter((f) => isJsonColumnType(f.type) && !f.jsonPath);
+  const selectedColumnName = filter.jsonPath?.column || filter.key;
+  const selectedIsJsonParent = jsonParentColumns.some((f) => f.name === selectedColumnName);
+  // JSON2: edit key in a text input (Select alone cannot re-edit a custom value).
+  const showJsonKeyInput = Boolean(filter.jsonPath) || selectedIsJsonParent;
+  const columnSelectValue = filter.jsonPath?.column || filter.key;
+
   const getFields = () => {
     const values = (filter.restrictToFields || fieldsList).map(f => {
       let label = f.label || f.name;
@@ -223,9 +231,9 @@ export const FilterEditor = (props: {
 
       return { label, value: f.name };
     });
-    // Add selected value to the list if it does not exist.
-    if (filter?.key && !values.find((x) => x.value === filter.key)) {
-      values.push({ label: filter.label || filter.key!, value: filter.key! });
+    // Keep current selection visible (parent column when jsonPath is set).
+    if (columnSelectValue && !values.find((x) => x.value === columnSelectValue)) {
+      values.push({ label: columnSelectValue, value: columnSelectValue });
     }
     return values;
   };
@@ -291,10 +299,16 @@ export const FilterEditor = (props: {
   const onFilterNameChange = (fieldName: string) => {
     setIsOpen(false);
     const matchingField = fieldsList.find(f => f.name === fieldName);
+    const jsonPath =
+      matchingField?.jsonPath ||
+      parseJsonPathFromFieldName(fieldName, jsonParentColumns);
+    // When choosing a JSON2 parent column, keep key editable in the side input.
+    const selectingJsonParent = !jsonPath && matchingField && isJsonColumnType(matchingField.type) && !matchingField.jsonPath;
     const filterData = {
-      key: matchingField?.name || fieldName,
-      type: matchingField?.type || 'String',
+      key: jsonPath ? `${jsonPath.column}.${jsonPath.key}` : matchingField?.name || fieldName,
+      type: matchingField?.type || (jsonPath ? 'String' : 'String'),
       label: matchingField?.label,
+      jsonPath: selectingJsonParent ? undefined : jsonPath,
     };
 
     let newFilter: Filter & PredefinedFilter;
@@ -318,6 +332,7 @@ export const FilterEditor = (props: {
         operator: FilterOperator.Equals,
         value: false,
         label: filterData.label,
+        jsonPath: filterData.jsonPath,
       };
     } else if (utils.isDateType(filterData.type)) {
       newFilter = {
@@ -328,6 +343,7 @@ export const FilterEditor = (props: {
         operator: FilterOperator.Equals,
         value: 'TODAY',
         label: filterData.label,
+        jsonPath: filterData.jsonPath,
       };
     } else {
       newFilter = {
@@ -337,6 +353,7 @@ export const FilterEditor = (props: {
         condition: filter.condition || 'AND',
         operator: FilterOperator.IsNotNull,
         label: filterData.label,
+        jsonPath: filterData.jsonPath,
       };
     }
     onFilterChange(index, newFilter);
@@ -344,6 +361,23 @@ export const FilterEditor = (props: {
   const onFilterMapKeyChange = (mapKey: string) => {
     const newFilter: Filter = { ...filter };
     newFilter.mapKey = mapKey;
+    onFilterChange(index, newFilter);
+  };
+  const onFilterJsonKeyChange = (jsonKey: string) => {
+    const column = filter.jsonPath?.column || filter.key;
+    if (!column) {
+      return;
+    }
+    const trimmed = jsonKey.trim();
+    const parentType = jsonParentColumns.find((f) => f.name === column)?.type || filter.type;
+    const keepTyped = utils.isNumberType(filter.type) || utils.isBooleanType(filter.type);
+    const newFilter: Filter = {
+      ...filter,
+      // Parent alone until a key is entered — avoids generating col."" SQL.
+      key: trimmed ? `${column}.${trimmed}` : column,
+      type: trimmed ? (keepTyped ? filter.type : 'String') : parentType,
+      jsonPath: trimmed ? { column, key: trimmed } : undefined,
+    };
     onFilterChange(index, newFilter);
   };
   const onFilterOperatorChange = (operator: FilterOperator) => {
@@ -373,7 +407,7 @@ export const FilterEditor = (props: {
       <Select
         disabled={Boolean(filter.hint)}
         placeholder={filter.hint ? labels.types.ColumnHint[filter.hint] : undefined}
-        value={filter.key}
+        value={columnSelectValue}
         width={40}
         className={styles.Common.inlineSelect}
         options={getFields()}
@@ -382,8 +416,21 @@ export const FilterEditor = (props: {
         onCloseMenu={() => setIsOpen(false)}
         onChange={(e) => onFilterNameChange(e.value!)}
         allowCustomValue
+        isClearable
         menuPlacement={'bottom'}
       />
+      {showJsonKeyInput && (
+        <div data-testid="query-builder-filters-json-key-container">
+          <Input
+            data-testid="query-builder-filters-json-key-input"
+            type="text"
+            width={40}
+            placeholder={labels.components.FilterEditor.jsonKeyPlaceholder}
+            value={filter.jsonPath?.key || ''}
+            onChange={(e) => onFilterJsonKeyChange(e.currentTarget.value)}
+          />
+        </div>
+      )}
       { isMapType &&
         <Select
           value={filter.mapKey}
@@ -393,6 +440,7 @@ export const FilterEditor = (props: {
           options={mapKeyOptions}
           onChange={e => onFilterMapKeyChange(e.value!)}
           allowCustomValue
+          isClearable
           menuPlacement={'bottom'}
         />  
       }

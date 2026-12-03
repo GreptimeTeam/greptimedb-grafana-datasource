@@ -54,6 +54,7 @@ import { createElement as createReactElement, ReactNode } from 'react';
 import { dataFrameHasLogLabelWithName, transformQueryResponseWithTraceAndLogLinks } from './utils';
 import { replacePreservingBackendMacros } from './macroTemplate';
 import { prepareVariableQuerySql, interpolateDashboardVariables, filterEmptyScopedVars } from './variableQuerySql';
+import { collectJsonObjectKeys, isJsonColumnType } from './jsonColumns';
 import { pluginVersion } from 'utils/version';
 import LogsContextPanel from 'components/LogsContextPanel';
 
@@ -716,48 +717,47 @@ export class Datasource
   }
 
   /**
-   * Fetches JSON column suggestions for each specified JSON column.
+   * Best-effort JSON / JSON2 key suggestions by sampling recent rows.
+   * Greptime JSON2 does not support json_object_keys() on Struct values, so we
+   * SELECT the column and collect outermost keys client-side. May miss rare keys.
    */
   async fetchPathsForJSONColumns(database: string | undefined, table: string, jsonColumnName: string): Promise<TableColumn[]> {
     const prefix = Boolean(database) ? `"${database}".` : '';
-    const rawSql = `SELECT arrayJoin(distinctJSONPathsAndTypes(${jsonColumnName})) FROM ${prefix}"${table}" SETTINGS max_execution_time=10`;
-    const frame = await this.runQuery({ rawSql });
-    if (frame.fields?.length === 0) {
+    const quotedCol = `"${String(jsonColumnName).replace(/"/g, '""')}"`;
+    const rawSql = `SELECT ${quotedCol} FROM ${prefix}"${table}" LIMIT 1000`;
+    try {
+      const frame = await this.runQuery({ rawSql });
+      if (!frame.fields?.length) {
+        return [];
+      }
+      const view = new DataFrameView(frame);
+      const cells: unknown[] = [];
+      for (const row of view) {
+        if (!row) {
+          continue;
+        }
+        // DataFrameView rows are objects keyed by field name, or array-like.
+        const cell = row[jsonColumnName] ?? row[0];
+        if (cell != null) {
+          cells.push(cell);
+        }
+      }
+      const keyTypes = collectJsonObjectKeys(cells);
+      const columns: TableColumn[] = [];
+      for (const [key, type] of [...keyTypes.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        columns.push({
+          name: `${jsonColumnName}.${key}`,
+          label: `${jsonColumnName}.${key}`,
+          type,
+          picklistValues: [],
+          jsonPath: { column: jsonColumnName, key },
+        });
+      }
+      return columns;
+    } catch (err) {
+      console.warn('Failed to sample JSON keys for column', jsonColumnName, database, table, err);
       return [];
     }
-
-    const view = new DataFrameView(frame);
-    const jsonPathsAndTypes: Array<[string, string]> = [];
-    for (let x of view) {
-      if (!x || !x[0]) {
-        continue;
-      }
-
-      const kv = JSON.parse(x[0]);
-      if (!kv.keys || !kv.values) {
-        continue;
-      }
-
-      jsonPathsAndTypes.push([kv.keys, kv.values]);
-    }
-
-    const columns: TableColumn[] = [];
-    for (let pathAndTypes of jsonPathsAndTypes) {
-      const path = pathAndTypes[0];
-      const types = pathAndTypes[1];
-      if (!path || !types || types.length === 0) {
-        continue;
-      }
-
-      columns.push({
-        name: `${jsonColumnName}.${path}`,
-        label: `${jsonColumnName}.${path}`,
-        type: types[0],
-        picklistValues: [],
-      })
-    }
-
-    return columns;
   }
   
   /**
@@ -780,7 +780,7 @@ export class Datasource
 
     const results = await Promise.all(
       columns
-        .filter(c => c.type.startsWith("JSON"))
+        .filter(c => isJsonColumnType(c.type))
         .map(c => this.fetchPathsForJSONColumns(database, table, c.name))
     );
 

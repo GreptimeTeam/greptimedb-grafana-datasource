@@ -1,4 +1,5 @@
 import { BooleanFilter, BuilderMode, ColumnHint, DateFilterWithValue, FilterOperator, MultiFilter, NumberFilter, QueryBuilderOptions, QueryType, SelectedColumn, StringFilter, TimeUnit } from 'types/queryBuilder';
+import { formatJson2PathSql, jsonPathCastType } from './jsonColumns';
 
 /**
  * Generates a SQL string for the given QueryBuilderOptions
@@ -671,23 +672,28 @@ const getFilters = (options: QueryBuilderOptions): string => {
       continue;
     }
 
-    // Quote plain identifiers to preserve case (e.g. "aUTEM"),
-    // but avoid touching expressions, dotted paths, or already-quoted names.
-    const needsQuoting =
-      !!column &&
-      !column.includes('(') &&
-      !column.includes(')') &&
-      !column.includes('"') &&
-//      !column.includes('.') &&
-      !column.includes('[') &&
-      !column.includes(']') &&
-      !column.toLowerCase().includes(' as ');
-    if (needsQuoting) {
-      column = escapeIdentifier(column);
-    }
+    const jsonPath = filter.jsonPath;
+    if (jsonPath?.column && jsonPath.key) {
+      column = formatJson2PathSql(jsonPath.column, jsonPath.key, jsonPathCastType(type, filter.operator));
+    } else {
+      // Quote plain identifiers to preserve case (e.g. "aUTEM"),
+      // but avoid touching expressions, dotted paths, or already-quoted names.
+      const needsQuoting =
+        !!column &&
+        !column.includes('(') &&
+        !column.includes(')') &&
+        !column.includes('"') &&
+  //      !column.includes('.') &&
+        !column.includes('[') &&
+        !column.includes(']') &&
+        !column.toLowerCase().includes(' as ');
+      if (needsQuoting) {
+        column = escapeIdentifier(column);
+      }
 
-    if (filter.mapKey) {
-      column += `['${filter.mapKey}']`;
+      if (filter.mapKey) {
+        column += `['${filter.mapKey}']`;
+      }
     }
 
     const isMatchesTerm =

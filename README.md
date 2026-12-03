@@ -295,6 +295,20 @@ waterfall view for both GreptimeDB trace models:
 No need to manually enumerate every attribute column. Detection is automatic
 from the query result shape; there is no v1/v2 toggle in the UI.
 
+#### Filtering JSON / JSON2 keys
+
+In Query Builder filters, JSON2 columns (e.g. Trace v2 `span_attributes`) are
+sampled for outermost keys and offered as suggestions. You can also pick the
+JSON column (e.g. `span_attributes`) and type/edit the key in the adjacent text
+box (e.g. `gen_ai.system`) — the key field stays editable. Sampling is
+best-effort (`LIMIT 1000`) and may miss rare keys. Generated SQL:
+
+```sql
+span_attributes."gen_ai.system"::STRING = 'openai'
+```
+
+Flattened v1 column filters are unchanged.
+
 ## SQL Macros
 
 Use these macros in raw SQL mode. The Go backend expands them to

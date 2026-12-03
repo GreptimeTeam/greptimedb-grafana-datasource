@@ -101,6 +101,15 @@ interface TableColumnPickListItem {
 /**
  * Represents a column retrieved from GreptimeDB
  */
+/**
+ * Marks a synthetic column that maps to a GreptimeDB JSON2 object key
+ * (e.g. span_attributes."gen_ai.system").
+ */
+export interface JsonPathRef {
+  column: string;
+  key: string;
+}
+
 export interface TableColumn {
   name: string;
   type: string;
@@ -110,6 +119,10 @@ export interface TableColumn {
   sortable?: boolean;
   groupable?: boolean;
   aggregatable?: boolean;
+  /**
+   * When set, this suggestion is a JSON2 path under `jsonPath.column`, not a physical table column.
+   */
+  jsonPath?: JsonPathRef;
 }
 
 /**
@@ -224,6 +237,10 @@ export interface CommonFilterProps {
    * key used when using a map type: exampleMap['mapKey']
    */
   mapKey?: string;
+  /**
+   * GreptimeDB JSON2 path: generates col."key"::TYPE instead of a flat identifier.
+   */
+  jsonPath?: JsonPathRef;
   type: string;
   condition: 'AND' | 'OR';
 

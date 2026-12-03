@@ -239,69 +239,65 @@ describe('GreptimeDatasource', () => {
   });
 
   describe('fetchPathsForJSONColumns', () => {
-    it('sends a correct query when database and table names are provided', async () => {
+    it('samples the JSON column with LIMIT when database and table are provided', async () => {
       const ds = cloneDeep(mockDatasource);
-      const frame = arrayToDataFrame([
-        JSON.stringify({ keys: 'a.b.c', values: ['Int64'] }),
-        JSON.stringify({ keys: 'a.b.d', values: ['String'] }),
-        JSON.stringify({ keys: 'a.b.e', values: ['Bool'] })
-      ]);
+      const frame = arrayToDataFrame([{ jsonCol: JSON.stringify({ 'a.b.c': 1 }) }]);
       const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
       await ds.fetchPathsForJSONColumns('db_name', 'table_name', 'jsonCol');
-      const expected = { rawSql: 'SELECT arrayJoin(distinctJSONPathsAndTypes(jsonCol)) FROM "db_name"."table_name" SETTINGS max_execution_time=10' };
+      const expected = { rawSql: 'SELECT "jsonCol" FROM "db_name"."table_name" LIMIT 1000' };
 
       expect(spyOnQuery).toHaveBeenCalledWith(
         expect.objectContaining({ targets: expect.arrayContaining([expect.objectContaining(expected)]) })
       );
     });
 
-    it('sends a correct query when only table name is provided', async () => {
+    it('samples when only table name is provided', async () => {
       const ds = cloneDeep(mockDatasource);
-      const frame = arrayToDataFrame([
-        JSON.stringify({ keys: 'a.b.c', values: ['Int64'] }),
-        JSON.stringify({ keys: 'a.b.d', values: ['String'] }),
-        JSON.stringify({ keys: 'a.b.e', values: ['Bool'] })
-      ]);
+      const frame = arrayToDataFrame([{ jsonCol: '{}' }]);
       const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
       await ds.fetchPathsForJSONColumns('', 'table_name', 'jsonCol');
-      const expected = { rawSql: 'SELECT arrayJoin(distinctJSONPathsAndTypes(jsonCol)) FROM "table_name" SETTINGS max_execution_time=10' };
+      const expected = { rawSql: 'SELECT "jsonCol" FROM "table_name" LIMIT 1000' };
 
       expect(spyOnQuery).toHaveBeenCalledWith(
         expect.objectContaining({ targets: expect.arrayContaining([expect.objectContaining(expected)]) })
       );
     });
 
-    it('sends a correct query when table name contains a dot', async () => {
+    it('quotes table names that contain a dot', async () => {
       const ds = cloneDeep(mockDatasource);
-      const frame = arrayToDataFrame([
-        JSON.stringify({ keys: 'a.b.c', values: ['Int64'] }),
-        JSON.stringify({ keys: 'a.b.d', values: ['String'] }),
-        JSON.stringify({ keys: 'a.b.e', values: ['Bool'] })
-      ]);
+      const frame = arrayToDataFrame([{ jsonCol: '{}' }]);
       const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
       await ds.fetchPathsForJSONColumns('', 'table.name', 'jsonCol');
-      const expected = { rawSql: 'SELECT arrayJoin(distinctJSONPathsAndTypes(jsonCol)) FROM "table.name" SETTINGS max_execution_time=10' };
+      const expected = { rawSql: 'SELECT "jsonCol" FROM "table.name" LIMIT 1000' };
 
       expect(spyOnQuery).toHaveBeenCalledWith(
         expect.objectContaining({ targets: expect.arrayContaining([expect.objectContaining(expected)]) })
       );
     });
 
-    it('returns correct json columns', async () => {
+    it('returns jsonPath suggestions from sampled objects', async () => {
       const ds = cloneDeep(mockDatasource);
       const frame = arrayToDataFrame([
-        JSON.stringify({ keys: 'a.b.c', values: ['Int64'] }),
-        JSON.stringify({ keys: 'a.b.d', values: ['String'] }),
-        JSON.stringify({ keys: 'a.b.e', values: ['Bool'] })
+        { jsonCol: JSON.stringify({ 'a.b.c': 1, 'a.b.d': 'x', 'a.b.e': true }) },
       ]);
       jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
-      
+
       const jsonColumns = await ds.fetchPathsForJSONColumns('db_name', 'table_name', 'jsonCol');
       expect(jsonColumns).toMatchObject([
-        { name: 'jsonCol.a.b.c', label: 'jsonCol.a.b.c', type: 'Int64', picklistValues: [] },
-        { name: 'jsonCol.a.b.d', label: 'jsonCol.a.b.d', type: 'String', picklistValues: [] },
-        { name: 'jsonCol.a.b.e', label: 'jsonCol.a.b.e', type: 'Bool', picklistValues: [] },
-      ])
+        { name: 'jsonCol.a.b.c', label: 'jsonCol.a.b.c', type: 'Int64', jsonPath: { column: 'jsonCol', key: 'a.b.c' } },
+        { name: 'jsonCol.a.b.d', label: 'jsonCol.a.b.d', type: 'String', jsonPath: { column: 'jsonCol', key: 'a.b.d' } },
+        { name: 'jsonCol.a.b.e', label: 'jsonCol.a.b.e', type: 'Boolean', jsonPath: { column: 'jsonCol', key: 'a.b.e' } },
+      ]);
+    });
+
+    it('returns empty list when sampling fails', async () => {
+      const ds = cloneDeep(mockDatasource);
+      jest.spyOn(ds, 'query').mockImplementation(() => {
+        throw new Error('boom');
+      });
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      await expect(ds.fetchPathsForJSONColumns('db', 't', 'jsonCol')).resolves.toEqual([]);
+      warn.mockRestore();
     });
   });
 

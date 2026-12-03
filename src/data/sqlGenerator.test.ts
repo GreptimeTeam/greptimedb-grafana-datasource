@@ -820,6 +820,51 @@ describe('getFilters', () => {
     expect(sql).toEqual(expectedSql);
   });
 
+  it('emits JSON2 path SQL for jsonPath filters', () => {
+    const options = {
+      filters: [
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'span_attributes.gen_ai.system',
+          jsonPath: { column: 'span_attributes', key: 'gen_ai.system' },
+          operator: FilterOperator.Equals,
+          type: 'String',
+          value: 'openai',
+        },
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'span_attributes.gen_ai.usage.input_tokens',
+          jsonPath: { column: 'span_attributes', key: 'gen_ai.usage.input_tokens' },
+          operator: FilterOperator.GreaterThan,
+          type: 'Int64',
+          value: 10,
+        },
+      ],
+    } as QueryBuilderOptions;
+    const sql = _testExports.getFilters(options);
+    expect(sql).toEqual(
+      `( span_attributes."gen_ai.system"::STRING = 'openai' ) AND ( span_attributes."gen_ai.usage.input_tokens"::BIGINT > 10 )`
+    );
+  });
+
+  it('keeps flattened v1 column identifiers without jsonPath', () => {
+    const options = {
+      filters: [
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'span_attributes.gen_ai.system',
+          operator: FilterOperator.IsNotNull,
+          type: 'String',
+        },
+      ],
+    } as QueryBuilderOptions;
+    const sql = _testExports.getFilters(options);
+    expect(sql).toEqual(`( "span_attributes.gen_ai.system" IS NOT NULL )`);
+  });
+
   it('returns correct IN clause for escaped and unescaped values', () => {
     const options = {
       filters: [
