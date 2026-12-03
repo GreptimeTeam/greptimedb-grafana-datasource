@@ -487,6 +487,13 @@ const getColumnIdentifier = (col: SelectedColumn): string => {
     return '';
   }
 
+  // JSON2 path (e.g. resource_attributes."service.version"::STRING), not a flat column.
+  if (col.jsonPath?.column && col.jsonPath.key) {
+    const expr = formatJson2PathSql(col.jsonPath.column, col.jsonPath.key, jsonPathCastType(col.type));
+    const alias = col.alias || col.name;
+    return `${expr} as ${escapeIdentifier(alias)}`;
+  }
+
   let colName = col.name;
 
   // allow for functions like count() or already-qualified expressions;

@@ -169,6 +169,10 @@ export interface SelectedColumn {
   custom?: boolean;
   hint?: ColumnHint;
   columnName?: string;
+  /**
+   * When set, SQL generator emits a JSON2 path expression instead of a flat identifier.
+   */
+  jsonPath?: JsonPathRef;
 }
 
 export enum OrderByDirection {

@@ -8,6 +8,17 @@ describe('ColumnsEditor', () => {
   const allColumns: readonly TableColumn[] = [
     { name: 'name', type: 'string', picklistValues: [] },
     { name: 'dummy', type: 'string', picklistValues: [] },
+    {
+      name: 'resource_attributes',
+      type: 'Json2',
+      picklistValues: [],
+    },
+    {
+      name: 'resource_attributes.service.version',
+      type: 'String',
+      picklistValues: [],
+      jsonPath: { column: 'resource_attributes', key: 'service.version' },
+    },
   ];
   const selectedColumns: SelectedColumn[] = [
     { name: 'name' },
@@ -73,5 +84,23 @@ describe('ColumnsEditor', () => {
     fireEvent.keyDown(multiSelect, { key: 'Esc' });
     expect(result.queryAllByText('dummy').length).toBe(0); // is popup closed
     expect(onSelectedColumnsChange).toHaveBeenCalledTimes(0);
+  });
+
+  it('backfills jsonPath onto selected JSON2 path columns when allColumns loads', () => {
+    const onSelectedColumnsChange = jest.fn();
+    render(
+      <ColumnsEditor
+        allColumns={allColumns}
+        selectedColumns={[{ name: 'resource_attributes.service.version', type: 'String' }]}
+        onSelectedColumnsChange={onSelectedColumnsChange}
+      />
+    );
+
+    expect(onSelectedColumnsChange).toHaveBeenCalledWith([
+      expect.objectContaining({
+        name: 'resource_attributes.service.version',
+        jsonPath: { column: 'resource_attributes', key: 'service.version' },
+      }),
+    ]);
   });
 });

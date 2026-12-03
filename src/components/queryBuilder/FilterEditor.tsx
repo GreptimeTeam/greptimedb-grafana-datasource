@@ -7,7 +7,7 @@ import labels from 'labels';
 import { styles } from 'styles';
 import { Datasource } from 'data/GreptimeDatasource';
 import useUniqueMapKeys from 'hooks/useUniqueMapKeys';
-import { isJsonColumnType, parseJsonPathFromFieldName } from 'data/jsonColumns';
+import { isJsonColumnType, resolveJsonPath } from 'data/jsonColumns';
 import { validateUserFilters } from './filterValidator';
 
 const boolValues: Array<SelectableValue<boolean>> = [
@@ -299,9 +299,8 @@ export const FilterEditor = (props: {
   const onFilterNameChange = (fieldName: string) => {
     setIsOpen(false);
     const matchingField = fieldsList.find(f => f.name === fieldName);
-    const jsonPath =
-      matchingField?.jsonPath ||
-      parseJsonPathFromFieldName(fieldName, jsonParentColumns);
+    // Prefer jsonParentColumns so dotted suggestions resolve against the real JSON2 parents.
+    const jsonPath = resolveJsonPath(fieldName, jsonParentColumns.length ? jsonParentColumns : fieldsList, matchingField?.jsonPath);
     // When choosing a JSON2 parent column, keep key editable in the side input.
     const selectingJsonParent = !jsonPath && matchingField && isJsonColumnType(matchingField.type) && !matchingField.jsonPath;
     const filterData = {

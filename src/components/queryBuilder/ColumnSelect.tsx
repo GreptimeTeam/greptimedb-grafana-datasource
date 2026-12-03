@@ -1,6 +1,7 @@
 import React from 'react';
 import { SelectableValue } from '@grafana/data';
 import { InlineFormLabel, MultiSelect, Select } from '@grafana/ui';
+import { resolveJsonPath } from 'data/jsonColumns';
 import { ColumnHint, SelectedColumn, TableColumn } from 'types/queryBuilder';
 import { styles } from 'styles';
 
@@ -57,11 +58,13 @@ export const ColumnSelect = (props: ColumnSelectProps) => {
       return;
     }
 
-    const column = allColumns.find(c => c.name === selected!.value)!;
+    const column = allColumns.find(c => c.name === selected!.value);
+    const name = column?.name || selected!.value;
     const nextColumn: SelectedColumn = {
-      name: column?.name || selected!.value,
+      name,
       type: column?.type,
       hint: columnHint,
+      jsonPath: resolveJsonPath(name, [...allColumns], column?.jsonPath),
     };
 
     if (column && column.label !== undefined) {
@@ -125,18 +128,19 @@ export const ColumnSelectMulti = (props: ColumnSelectMultiProps) => {
 
     const nextSelectedColumns: SelectedColumn[] = selectedOptions.map((selectedOption) => {
       const column = allColumns.find((c) => c.name === selectedOption.value);
+      const name = column ? column.name : (selectedOption.value as string);
       const nextColumn: SelectedColumn = {
-        name: column ? column.name : selectedOption.value as string,
+        name,
         type: column?.type,
         hint: columnHint,
+        jsonPath: resolveJsonPath(name, [...allColumns], column?.jsonPath),
       };
       if (column && column.label !== undefined) {
         nextColumn.alias = column.label;
       }
       return nextColumn;
     });
-    console.log('nextSelectedColumns', nextSelectedColumns)
-    onColumnChange(nextSelectedColumns); // Propagate change
+    onColumnChange(nextSelectedColumns);
   };
 
   const selectedValues = selectedColumns.map((c) => c.name);

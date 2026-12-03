@@ -7,6 +7,7 @@ import {
 } from '@grafana/data';
 
 import { GreptimeDataTypes, GreptimeResponse } from './types';
+import { unpackJsonObjectEntries } from 'data/jsonColumns';
 import { getColumnsByHint, logColumnHintsToAlias } from 'data/sqlGenerator';
 import { ColumnHint, QueryBuilderOptions } from 'types/queryBuilder';
 import { GreptimeQuery } from 'types/sql';
@@ -312,26 +313,6 @@ export function transformDataFrameToLogs(frame: DataFrame, query: GreptimeQuery,
 
 type TraceTagKV = { key: string; value: any };
 
-function asJSONObject(value: unknown): Record<string, any> | null {
-  if (value == null) {
-    return null;
-  }
-  if (typeof value === 'object' && !Array.isArray(value)) {
-    return value as Record<string, any>;
-  }
-  if (typeof value === 'string' && value.trim()) {
-    try {
-      const parsed = JSON.parse(value);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed;
-      }
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
 function normalizeTraceTagValue(value: unknown): any {
   if (value == null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
     return value;
@@ -345,13 +326,7 @@ function normalizeTraceTagValue(value: unknown): any {
 
 /** Unpack a greptime_trace_v2 JSON2 object into Grafana tag pairs (OTel keys). */
 function unpackJSONObjectTags(value: unknown): TraceTagKV[] {
-  const obj = asJSONObject(value);
-  if (!obj) {
-    return [];
-  }
-  return Object.keys(obj)
-    .sort()
-    .map((key) => ({ key, value: normalizeTraceTagValue(obj[key]) }));
+  return unpackJsonObjectEntries(value, normalizeTraceTagValue) as TraceTagKV[];
 }
 
 /**

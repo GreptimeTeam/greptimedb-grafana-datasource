@@ -1,6 +1,8 @@
 /**
- * Helpers for GreptimeDB JSON / JSON2 columns in the Query Builder.
- * Trace v2 stores attributes in JSON2 objects; filters must use
+ * Shared helpers for GreptimeDB JSON / JSON2 columns.
+ *
+ * Used by Query Builder (filters + SELECT), column pickers, and Trace v2
+ * attribute unpacking. Trace v2 stores attributes in JSON2 objects; SQL must use
  *   span_attributes."gen_ai.system"::STRING
  * rather than flattened column identifiers.
  */
@@ -91,6 +93,25 @@ export function parseJsonPathFromFieldName(
   return undefined;
 }
 
+/**
+ * Resolve a JSON2 path for a selected/filter field name.
+ * Prefers an existing path, then a matching TableColumn suggestion, then name parsing.
+ */
+export function resolveJsonPath(
+  fieldName: string,
+  columns: Array<{ name: string; type?: string; jsonPath?: JsonPathRef }>,
+  existing?: JsonPathRef
+): JsonPathRef | undefined {
+  if (existing?.column && existing.key) {
+    return existing;
+  }
+  const fromTable = columns.find((c) => c.name === fieldName)?.jsonPath;
+  if (fromTable?.column && fromTable.key) {
+    return fromTable;
+  }
+  return parseJsonPathFromFieldName(fieldName, columns);
+}
+
 /** Infer a simple Greptime-ish type from a JS value for filter operator UI. */
 export function inferTypeFromJsonValue(value: unknown): string {
   if (typeof value === 'boolean') {
@@ -103,25 +124,10 @@ export function inferTypeFromJsonValue(value: unknown): string {
 }
 
 /**
- * Collect unique outermost keys from sampled JSON object cells (string or object).
+ * Parse a Greptime JSON / JSON2 cell (object or JSON string) into a plain object.
+ * Shared by Query Builder key sampling and Trace v2 attribute unpacking.
  */
-export function collectJsonObjectKeys(cells: unknown[]): Map<string, string> {
-  const keyTypes = new Map<string, string>();
-  for (const cell of cells) {
-    const obj = asPlainObject(cell);
-    if (!obj) {
-      continue;
-    }
-    for (const [key, value] of Object.entries(obj)) {
-      if (!keyTypes.has(key)) {
-        keyTypes.set(key, inferTypeFromJsonValue(value));
-      }
-    }
-  }
-  return keyTypes;
-}
-
-function asPlainObject(value: unknown): Record<string, unknown> | null {
+export function asJsonObject(value: unknown): Record<string, unknown> | null {
   if (value == null) {
     return null;
   }
@@ -139,4 +145,40 @@ function asPlainObject(value: unknown): Record<string, unknown> | null {
     }
   }
   return null;
+}
+
+/**
+ * Collect unique outermost keys from sampled JSON object cells (string or object).
+ */
+export function collectJsonObjectKeys(cells: unknown[]): Map<string, string> {
+  const keyTypes = new Map<string, string>();
+  for (const cell of cells) {
+    const obj = asJsonObject(cell);
+    if (!obj) {
+      continue;
+    }
+    for (const [key, value] of Object.entries(obj)) {
+      if (!keyTypes.has(key)) {
+        keyTypes.set(key, inferTypeFromJsonValue(value));
+      }
+    }
+  }
+  return keyTypes;
+}
+
+/**
+ * Unpack a JSON2 object cell into sorted key/value pairs (OTel attribute keys).
+ * Used by Trace v2 waterfall tagging; values can be normalized by the caller.
+ */
+export function unpackJsonObjectEntries(
+  value: unknown,
+  normalizeValue: (v: unknown) => unknown = (v) => v
+): Array<{ key: string; value: unknown }> {
+  const obj = asJsonObject(value);
+  if (!obj) {
+    return [];
+  }
+  return Object.keys(obj)
+    .sort()
+    .map((key) => ({ key, value: normalizeValue(obj[key]) }));
 }

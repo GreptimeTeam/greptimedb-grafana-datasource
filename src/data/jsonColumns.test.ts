@@ -1,9 +1,12 @@
 import {
+  asJsonObject,
   collectJsonObjectKeys,
   formatJson2PathSql,
   isJsonColumnType,
   jsonPathCastType,
   parseJsonPathFromFieldName,
+  resolveJsonPath,
+  unpackJsonObjectEntries,
 } from './jsonColumns';
 
 describe('isJsonColumnType', () => {
@@ -60,6 +63,52 @@ describe('parseJsonPathFromFieldName', () => {
 
   it('returns undefined for unrelated names', () => {
     expect(parseJsonPathFromFieldName('service_name', parents)).toBeUndefined();
+  });
+});
+
+describe('resolveJsonPath', () => {
+  const columns = [
+    { name: 'span_attributes', type: 'Json2' },
+    {
+      name: 'span_attributes.gen_ai.system',
+      type: 'String',
+      jsonPath: { column: 'span_attributes', key: 'gen_ai.system' },
+    },
+  ];
+
+  it('keeps an existing path', () => {
+    expect(
+      resolveJsonPath('anything', columns, { column: 'resource_attributes', key: 'service.name' })
+    ).toEqual({ column: 'resource_attributes', key: 'service.name' });
+  });
+
+  it('uses a matching table suggestion', () => {
+    expect(resolveJsonPath('span_attributes.gen_ai.system', columns)).toEqual({
+      column: 'span_attributes',
+      key: 'gen_ai.system',
+    });
+  });
+
+  it('parses against JSON parents when suggestion is missing', () => {
+    expect(resolveJsonPath('span_attributes.http.route', columns)).toEqual({
+      column: 'span_attributes',
+      key: 'http.route',
+    });
+  });
+});
+
+describe('asJsonObject / unpackJsonObjectEntries', () => {
+  it('parses object and JSON-string cells', () => {
+    expect(asJsonObject({ a: 1 })).toEqual({ a: 1 });
+    expect(asJsonObject('{"b":2}')).toEqual({ b: 2 });
+    expect(asJsonObject('not-json')).toBeNull();
+  });
+
+  it('unpacks sorted key/value pairs with optional normalize', () => {
+    expect(unpackJsonObjectEntries({ z: 1, a: { nested: true } }, (v) => (typeof v === 'object' ? JSON.stringify(v) : v))).toEqual([
+      { key: 'a', value: '{"nested":true}' },
+      { key: 'z', value: 1 },
+    ]);
   });
 });
 

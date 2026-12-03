@@ -34,6 +34,29 @@ describe('SQL Generator', () => {
     expect(sql).toEqual(expectedSqlParts.join(' '));
   });
 
+  it('generates table query with JSON2 path columns', () => {
+    const opts: QueryBuilderOptions = {
+      database: 'public',
+      table: 'opentelemetry_traces',
+      queryType: QueryType.Table,
+      columns: [
+        {
+          name: 'resource_attributes.service.version',
+          type: 'String',
+          alias: 'resource_attributes.service.version',
+          jsonPath: { column: 'resource_attributes', key: 'service.version' },
+        },
+      ],
+      limit: 1000,
+      orderBy: [],
+    };
+
+    const sql = generateSql(opts);
+    expect(sql).toEqual(
+      'SELECT resource_attributes."service.version"::STRING as "resource_attributes.service.version" FROM "public"."opentelemetry_traces" LIMIT 1000'
+    );
+  });
+
   it('generates aggregate table query', () => {
     const opts: QueryBuilderOptions = {
       database: 'default',
@@ -669,6 +692,23 @@ describe('getColumnIdentifier', () => {
     { input: { name: 'test with alias', alias: 'a' }, expected: `"test with alias" as "a"` },
     { input: { name: 'test_with_alias', alias: 'b' }, expected: `"test_with_alias" as "b"` },
     { input: { name: '"test" as a', alias: '' }, expected: `"test" as a` },
+    {
+      input: {
+        name: 'resource_attributes.service.version',
+        type: 'String',
+        alias: 'resource_attributes.service.version',
+        jsonPath: { column: 'resource_attributes', key: 'service.version' },
+      },
+      expected: `resource_attributes."service.version"::STRING as "resource_attributes.service.version"`,
+    },
+    {
+      input: {
+        name: 'span_attributes.gen_ai.usage.input_tokens',
+        type: 'Int64',
+        jsonPath: { column: 'span_attributes', key: 'gen_ai.usage.input_tokens' },
+      },
+      expected: `span_attributes."gen_ai.usage.input_tokens"::BIGINT as "span_attributes.gen_ai.usage.input_tokens"`,
+    },
   ];
 
   it.each(cases)('returns correct identifier (case %#)', (c) => {
