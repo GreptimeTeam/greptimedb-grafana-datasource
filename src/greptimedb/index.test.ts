@@ -1,6 +1,7 @@
-import { FieldType } from '@grafana/data';
-import { transformGreptimeResponseToGrafana, toMs } from './index';
+import { createDataFrame, FieldType } from '@grafana/data';
+import { transformDataFrameToTraceDetails, transformGreptimeResponseToGrafana, toMs } from './index';
 import { GreptimeDataTypes, GreptimeResponse } from './types';
+import { ColumnHint, QueryBuilderOptions, QueryType } from 'types/queryBuilder';
 
 function makeResponse(columns: Array<{ name: string; data_type: string }>, rows: any[][]): GreptimeResponse {
   return {
@@ -91,5 +92,84 @@ describe('toMs', () => {
     expect(toMs(1000, GreptimeDataTypes.TimestampMillisecond)).toBe(1000);
     expect(toMs(1_000_000, GreptimeDataTypes.TimestampMicrosecond)).toBe(1000);
     expect(toMs(1_000_000_000, GreptimeDataTypes.TimestampNanosecond)).toBe(1000);
+  });
+});
+
+describe('transformDataFrameToTraceDetails', () => {
+  it('unpacks greptime_trace_v2 JSON2 attribute columns into tags', () => {
+    const frame = createDataFrame({
+      refId: 'Trace ID',
+      fields: [
+        { name: 'trace_id', type: FieldType.string, values: ['t-v2'] },
+        { name: 'span_id', type: FieldType.string, values: ['s1'] },
+        { name: 'parent_span_id', type: FieldType.string, values: [''] },
+        { name: 'service_name', type: FieldType.string, values: ['genai-demo'] },
+        { name: 'span_name', type: FieldType.string, values: ['chat'] },
+        { name: 'timestamp', type: FieldType.time, values: [1000] },
+        { name: 'duration_nano', type: FieldType.number, values: [1_000_000] },
+        {
+          name: 'span_attributes',
+          type: FieldType.string,
+          values: [JSON.stringify({ 'gen_ai.system': 'openai', 'gen_ai.request.model': 'gpt-4o-mini' })],
+        },
+        {
+          name: 'resource_attributes',
+          type: FieldType.string,
+          values: [JSON.stringify({ 'service.name': 'genai-demo' })],
+        },
+      ],
+    });
+
+    const builderOptions: QueryBuilderOptions = {
+      database: 'public',
+      table: 'opentelemetry_traces',
+      queryType: QueryType.Traces,
+      columns: [
+        { name: 'span_attributes', hint: ColumnHint.TraceTags },
+        { name: 'resource_attributes', hint: ColumnHint.TraceServiceTags },
+      ],
+    };
+
+    const out = transformDataFrameToTraceDetails(frame, builderOptions);
+    expect(out).toHaveLength(1);
+    const tags = out[0].fields.find((f) => f.name === 'tags')?.values[0] as Array<{ key: string; value: any }>;
+    const serviceTags = out[0].fields.find((f) => f.name === 'serviceTags')?.values[0] as Array<{
+      key: string;
+      value: any;
+    }>;
+
+    expect(tags).toEqual([
+      { key: 'gen_ai.request.model', value: 'gpt-4o-mini' },
+      { key: 'gen_ai.system', value: 'openai' },
+    ]);
+    expect(serviceTags).toEqual([{ key: 'service.name', value: 'genai-demo' }]);
+  });
+
+  it('keeps greptime_trace_v1 flattened attribute columns', () => {
+    const frame = createDataFrame({
+      refId: 'Trace ID',
+      fields: [
+        { name: 'trace_id', type: FieldType.string, values: ['t1'] },
+        { name: 'span_id', type: FieldType.string, values: ['s1'] },
+        { name: 'service_name', type: FieldType.string, values: ['api'] },
+        { name: 'span_name', type: FieldType.string, values: ['op'] },
+        { name: 'timestamp', type: FieldType.time, values: [1000] },
+        { name: 'duration_nano', type: FieldType.number, values: [1_000_000] },
+        { name: 'span_attributes.gen_ai.system', type: FieldType.string, values: ['openai'] },
+        { name: 'resource_attributes.telemetry.sdk.name', type: FieldType.string, values: ['otel'] },
+      ],
+    });
+
+    const out = transformDataFrameToTraceDetails(frame, {
+      database: 'public',
+      table: 'opentelemetry_traces',
+      queryType: QueryType.Traces,
+      columns: [],
+    });
+
+    const tags = out[0].fields.find((f) => f.name === 'tags')?.values[0];
+    const serviceTags = out[0].fields.find((f) => f.name === 'serviceTags')?.values[0];
+    expect(tags).toEqual([{ key: 'span_attributes.gen_ai.system', value: 'openai' }]);
+    expect(serviceTags).toEqual([{ key: 'resource_attributes.telemetry.sdk.name', value: 'otel' }]);
   });
 });

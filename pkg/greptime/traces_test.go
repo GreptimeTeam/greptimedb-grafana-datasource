@@ -104,6 +104,79 @@ func TestTransformTraceDetailFrame_KeepsGrafanaAliases(t *testing.T) {
 	assert.Equal(t, "openai", tags[0]["value"])
 }
 
+func TestTransformTraceDetailFrame_UnpacksJSON2Attributes(t *testing.T) {
+	spanAttrs := `{"gen_ai.request.model":"gpt-4o-mini","gen_ai.system":"openai"}`
+	resourceAttrs := `{"service.name":"genai-demo","telemetry.sdk.name":"opentelemetry"}`
+	scopeAttrs := `{"scope.extra":"v"}`
+
+	frame := data.NewFrame("Result 1",
+		data.NewField("trace_id", nil, []*string{str("t-v2")}),
+		data.NewField("span_id", nil, []*string{str("s1")}),
+		data.NewField("parent_span_id", nil, []*string{str("")}),
+		data.NewField("service_name", nil, []*string{str("genai-demo")}),
+		data.NewField("span_name", nil, []*string{str("chat")}),
+		data.NewField("timestamp", nil, []time.Time{time.UnixMilli(1000)}),
+		data.NewField("duration_nano", nil, []*float64{f64(1_000_000)}),
+		data.NewField("span_attributes", nil, []*string{str(spanAttrs)}),
+		data.NewField("resource_attributes", nil, []*string{str(resourceAttrs)}),
+		data.NewField("scope_attributes", nil, []*string{str(scopeAttrs)}),
+	)
+
+	// OTel preset maps TraceTags / TraceServiceTags to the JSON2 column names.
+	columns := []BuilderColumn{
+		{Name: "span_attributes", Hint: hintTraceTags},
+		{Name: "resource_attributes", Hint: hintTraceServiceTags},
+	}
+
+	out := TransformTraceDetailFrame(frame, columns, "nanoseconds")
+	require.NotNil(t, out)
+
+	var tags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[7].At(0).(json.RawMessage), &tags))
+	require.Len(t, tags, 3)
+	assert.Equal(t, "gen_ai.request.model", tags[0]["key"])
+	assert.Equal(t, "gpt-4o-mini", tags[0]["value"])
+	assert.Equal(t, "gen_ai.system", tags[1]["key"])
+	assert.Equal(t, "openai", tags[1]["value"])
+	assert.Equal(t, "scope.extra", tags[2]["key"])
+	assert.Equal(t, "v", tags[2]["value"])
+
+	var serviceTags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[8].At(0).(json.RawMessage), &serviceTags))
+	require.Len(t, serviceTags, 2)
+	assert.Equal(t, "service.name", serviceTags[0]["key"])
+	assert.Equal(t, "genai-demo", serviceTags[0]["value"])
+	assert.Equal(t, "telemetry.sdk.name", serviceTags[1]["key"])
+	assert.Equal(t, "opentelemetry", serviceTags[1]["value"])
+}
+
+func TestTransformTraceDetailFrame_AutoDiscoverFlattenedWithoutHints(t *testing.T) {
+	frame := data.NewFrame("Result 1",
+		data.NewField("trace_id", nil, []*string{str("t1")}),
+		data.NewField("span_id", nil, []*string{str("s1")}),
+		data.NewField("service_name", nil, []*string{str("api")}),
+		data.NewField("span_name", nil, []*string{str("op")}),
+		data.NewField("timestamp", nil, []time.Time{time.UnixMilli(1000)}),
+		data.NewField("duration_nano", nil, []*float64{f64(1_000_000)}),
+		data.NewField("span_attributes.http.method", nil, []*string{str("GET")}),
+		data.NewField("resource_attributes.service.version", nil, []*string{str("1")}),
+	)
+
+	out := TransformTraceDetailFrame(frame, nil, "nanoseconds")
+	require.NotNil(t, out)
+
+	var tags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[7].At(0).(json.RawMessage), &tags))
+	require.Len(t, tags, 1)
+	assert.Equal(t, "span_attributes.http.method", tags[0]["key"])
+	assert.Equal(t, "GET", tags[0]["value"])
+
+	var serviceTags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[8].At(0).(json.RawMessage), &serviceTags))
+	require.Len(t, serviceTags, 1)
+	assert.Equal(t, "resource_attributes.service.version", serviceTags[0]["key"])
+}
+
 func TestFormatFrames_TraceDetail(t *testing.T) {
 	frame := data.NewFrame("Result 1",
 		data.NewField("traceID", nil, []*string{str("t")}),

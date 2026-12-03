@@ -283,10 +283,17 @@ To view a trace waterfall, either:
 
 #### Attribute Auto-Discovery
 
-When the Trace ID query uses `SELECT *`, the plugin automatically discovers
-all columns starting with `span_attributes.` and `resource_attributes.` and
-includes them as expandable tags in the waterfall view. No need to manually
-enumerate every attribute column.
+When the Trace ID query uses `SELECT *`, the plugin maps attributes into the
+waterfall view for both GreptimeDB trace models:
+
+- **greptime_trace_v1** — discovers flattened columns starting with
+  `span_attributes.` / `resource_attributes.`
+- **greptime_trace_v2** — unpacks the JSON2 columns `span_attributes`,
+  `resource_attributes`, and `scope_attributes` into individual tags (OTel
+  keys such as `gen_ai.request.model` / `service.name`)
+
+No need to manually enumerate every attribute column. Detection is automatic
+from the query result shape; there is no v1/v2 toggle in the UI.
 
 ## SQL Macros
 

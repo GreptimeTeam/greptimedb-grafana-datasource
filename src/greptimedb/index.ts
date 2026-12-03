@@ -310,6 +310,107 @@ export function transformDataFrameToLogs(frame: DataFrame, query: GreptimeQuery,
   });
 }
 
+type TraceTagKV = { key: string; value: any };
+
+function asJSONObject(value: unknown): Record<string, any> | null {
+  if (value == null) {
+    return null;
+  }
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, any>;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function normalizeTraceTagValue(value: unknown): any {
+  if (value == null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/** Unpack a greptime_trace_v2 JSON2 object into Grafana tag pairs (OTel keys). */
+function unpackJSONObjectTags(value: unknown): TraceTagKV[] {
+  const obj = asJSONObject(value);
+  if (!obj) {
+    return [];
+  }
+  return Object.keys(obj)
+    .sort()
+    .map((key) => ({ key, value: normalizeTraceTagValue(obj[key]) }));
+}
+
+/**
+ * Build tags for one attribute family: prefer v2 JSON2 column, else v1 flattened columns.
+ * Also auto-discovers frame fields with the flattened prefix (SELECT *).
+ */
+function collectAttributeTags(
+  valuesByName: Map<string, any>,
+  hintedNames: string[],
+  jsonColumn: string,
+  flattenedPrefix: string
+): TraceTagKV[] {
+  if (valuesByName.has(jsonColumn)) {
+    const unpacked = unpackJSONObjectTags(valuesByName.get(jsonColumn));
+    if (unpacked.length > 0) {
+      return unpacked;
+    }
+  }
+
+  const names = new Set<string>(hintedNames);
+  for (const name of valuesByName.keys()) {
+    if (name.startsWith(flattenedPrefix) && name !== jsonColumn) {
+      names.add(name);
+    }
+  }
+
+  const out: TraceTagKV[] = [];
+  for (const name of names) {
+    if (name === jsonColumn) {
+      continue;
+    }
+    if (!valuesByName.has(name)) {
+      continue;
+    }
+    const value = valuesByName.get(name);
+    if (value == null) {
+      continue;
+    }
+    out.push({ key: name, value });
+  }
+  return out;
+}
+
+function parseSpanEvents(value: unknown): any[] | null {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    try {
+      const events = JSON.parse(value);
+      return Array.isArray(events) ? events : null;
+    } catch (e) {
+      console.error('Failed to parse span_events from GreptimeDB:', value, e);
+      return null;
+    }
+  }
+  return null;
+}
+
 /** Converts a long backend DataFrame (M1 Go path) into trace detail frames. */
 export function transformDataFrameToTraceDetails(frame: DataFrame, builderOptions: QueryBuilderOptions): DataFrame[] {
   if (!frame?.fields?.length || !frame.length) {
@@ -325,48 +426,42 @@ export function transformDataFrameToTraceDetails(frame: DataFrame, builderOption
 
   const spans: GrafanaTraceSpan[] = [];
   for (let row = 0; row < rowCount; row++) {
-    const data: Record<string, any> = { span_attributes: [], service_attributes: [] };
-
+    const valuesByName = new Map<string, any>();
+    for (const field of frame.fields) {
+      valuesByName.set(field.name, getFieldValues(field, rowCount)[row]);
+    }
+    // Prefer builder column order / aliases when present.
     columns.forEach((schema) => {
       const field = fieldMap.get(schema.name);
-      const value = field ? getFieldValues(field, rowCount)[row] : undefined;
-      if (tagColumnNames.indexOf(schema.name) > -1) {
-        data.span_attributes.push({ key: schema.name, value });
-      } else if (serviceTagColumnNames.indexOf(schema.name) > -1) {
-        data.service_attributes.push({ key: schema.name, value });
-      } else {
-        data[schema.name] = value;
+      if (field) {
+        valuesByName.set(schema.name, getFieldValues(field, rowCount)[row]);
       }
     });
 
-    let logs: GrafanaTraceSpan['logs'] = [];
-    if (data.span_events) {
-      let events: any[] | null = null;
-      if (Array.isArray(data.span_events)) {
-        events = data.span_events;
-      } else if (typeof data.span_events === 'string' && data.span_events.trim()) {
-        try {
-          events = JSON.parse(data.span_events);
-        } catch (e) {
-          console.error('Failed to parse span_events from GreptimeDB:', data.span_events, e);
-          events = null;
-        }
-      }
-      if (Array.isArray(events) && events.length > 0) {
-        logs = transformGreptimeDBEvents(events);
-      }
-    }
+    const tags = [
+      ...collectAttributeTags(valuesByName, tagColumnNames, 'span_attributes', 'span_attributes.'),
+      ...unpackJSONObjectTags(valuesByName.get('scope_attributes')),
+    ];
+    const serviceTags = collectAttributeTags(
+      valuesByName,
+      serviceTagColumnNames,
+      'resource_attributes',
+      'resource_attributes.'
+    );
+
+    const events = parseSpanEvents(valuesByName.get('span_events'));
+    const logs = events && events.length > 0 ? transformGreptimeDBEvents(events) : [];
 
     spans.push({
-      traceId: data.trace_id,
-      spanId: data.span_id,
-      parentSpanId: data.parent_span_id || undefined,
-      operationName: data.span_name || 'unknown',
-      serviceName: data.service_name || 'unknown',
-      startTime: new Date(data.timestamp).getTime(),
-      duration: data.duration_nano,
-      tags: data.span_attributes,
-      serviceTags: data.service_attributes,
+      traceId: valuesByName.get('trace_id'),
+      spanId: valuesByName.get('span_id'),
+      parentSpanId: valuesByName.get('parent_span_id') || undefined,
+      operationName: valuesByName.get('span_name') || 'unknown',
+      serviceName: valuesByName.get('service_name') || 'unknown',
+      startTime: new Date(valuesByName.get('timestamp')).getTime(),
+      duration: valuesByName.get('duration_nano'),
+      tags,
+      serviceTags,
       logs,
     });
   }
@@ -417,68 +512,43 @@ export function transformGreptimeDBTraceDetails(response: GreptimeResponse, buil
   if (!response?.output?.[0]?.records?.rows) {
     return [];
   }
-  const columns = builderOptions.columns || []
+  const columns = builderOptions.columns || [];
   const records = response.output[0].records;
-  // const columnSchemas = records.schema.column_schemas;
   const rows = records.rows;
+  const tagColumnNames = getColumnsByHint(builderOptions, ColumnHint.TraceTags)?.map((v) => v.name) || [];
+  const serviceTagColumnNames = getColumnsByHint(builderOptions, ColumnHint.TraceServiceTags)?.map((v) => v.name) || [];
 
-  const spans: GrafanaTraceSpan[] = rows.map(row => {
-    const data: Record<string, any> = { span_attributes: [], service_attributes: [] };
-    const tagColumnNames = getColumnsByHint(builderOptions, ColumnHint.TraceTags)?.map((v) => v.name) || []
-    const serticeTagColumnNames = getColumnsByHint(builderOptions, ColumnHint.TraceServiceTags)?.map((v) => v.name) || []
+  const spans: GrafanaTraceSpan[] = rows.map((row) => {
+    const valuesByName = new Map<string, any>();
     columns.forEach((schema, index) => {
-      if (tagColumnNames?.indexOf(schema.name) > -1) {
-        data['span_attributes'].push({
-          key: schema.name,
-          value: row[index]
-        })
-      } else if (serticeTagColumnNames?.indexOf(schema.name) > -1) {
-        data['service_attributes'].push({
-          key: schema.name,
-          value: row[index]
-        })
-      } else {
-        data[schema.name] = row[index];
-      }
-
+      valuesByName.set(schema.name, row[index]);
     });
 
+    const tags = [
+      ...collectAttributeTags(valuesByName, tagColumnNames, 'span_attributes', 'span_attributes.'),
+      ...unpackJSONObjectTags(valuesByName.get('scope_attributes')),
+    ];
+    const serviceTags = collectAttributeTags(
+      valuesByName,
+      serviceTagColumnNames,
+      'resource_attributes',
+      'resource_attributes.'
+    );
 
-    let logs: GrafanaTraceSpan['logs'] = [];
-
-    if (data.span_events) {
-      let events: any[] | null = null;
-
-      if (Array.isArray(data.span_events)) {
-        // GreptimeDB already returned a parsed array (including the empty [] case)
-        events = data.span_events;
-      } else if (typeof data.span_events === 'string' && data.span_events.trim()) {
-        // Non-empty JSON string – attempt to parse
-        try {
-          events = JSON.parse(data.span_events);
-        } catch (e) {
-          console.error('Failed to parse span_events from GreptimeDB:', data.span_events, e);
-          events = null;
-        }
-      }
-
-      if (Array.isArray(events) && events.length > 0) {
-        logs = transformGreptimeDBEvents(events);
-      }
-    }
+    const events = parseSpanEvents(valuesByName.get('span_events'));
+    const logs = events && events.length > 0 ? transformGreptimeDBEvents(events) : [];
 
     return {
-      traceId: data.trace_id,
-      spanId: data.span_id,
-      parentSpanId: data.parent_span_id || undefined,
-      operationName: data.span_name || 'unknown',
-      serviceName: data.service_name || 'unknown',
-      startTime: new Date(data.timestamp).getTime(),
-      duration: data.duration_nano,
-      tags: data.span_attributes,
-      serviceTags: data.service_attributes,
+      traceId: valuesByName.get('trace_id'),
+      spanId: valuesByName.get('span_id'),
+      parentSpanId: valuesByName.get('parent_span_id') || undefined,
+      operationName: valuesByName.get('span_name') || 'unknown',
+      serviceName: valuesByName.get('service_name') || 'unknown',
+      startTime: new Date(valuesByName.get('timestamp')).getTime(),
+      duration: valuesByName.get('duration_nano'),
+      tags,
+      serviceTags,
       logs,
-      // Map other relevant fields like span_kind, span_status_code, etc.
     };
   });
 

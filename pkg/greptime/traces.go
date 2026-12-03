@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,7 +28,9 @@ const (
 // TransformTraceDetailFrames reshapes long SQL frames into Grafana Trace panel frames.
 // Mirrors src/greptimedb transformDataFrameToTraceDetails:
 //   - maps core columns (via Grafana aliases or builder column hints)
-//   - folds flattened attribute columns into tags / serviceTags [{key,value},…]
+//   - folds flattened v1 attribute columns (span_attributes.*) into tags / serviceTags
+//   - unpacks greptime_trace_v2 JSON2 columns (span_attributes / resource_attributes /
+//     scope_attributes) into individual tags with OTel attribute keys
 func TransformTraceDetailFrames(frames []*data.Frame, columns []BuilderColumn, durationUnit string) []*data.Frame {
 	out := make([]*data.Frame, 0, len(frames))
 	for _, frame := range frames {
@@ -132,12 +135,15 @@ func TransformTraceDetailFrame(frame *data.Frame, columns []BuilderColumn, durat
 		if existingTags != nil {
 			tagsJSON[row] = rawJSONAt(existingTags, row)
 		} else {
-			tagsJSON[row] = marshalKeyValues(collectKeyValues(fieldByName, tagNames, row))
+			tags := collectAttributeKeyValues(fieldByName, tagNames, row, "span_attributes")
+			// v2 also stores scope attrs as a JSON2 column; fold into span tags.
+			tags = append(tags, unpackJSONObjectField(fieldByName, "scope_attributes", row)...)
+			tagsJSON[row] = marshalKeyValues(tags)
 		}
 		if existingServiceTags != nil {
 			serviceTagsJSON[row] = rawJSONAt(existingServiceTags, row)
 		} else {
-			serviceTagsJSON[row] = marshalKeyValues(collectKeyValues(fieldByName, serviceTagNames, row))
+			serviceTagsJSON[row] = marshalKeyValues(collectAttributeKeyValues(fieldByName, serviceTagNames, row, "resource_attributes"))
 		}
 	}
 
@@ -204,9 +210,19 @@ func findTraceField(fieldByName map[string]*data.Field, columns []BuilderColumn,
 	return nil
 }
 
-func collectKeyValues(fieldByName map[string]*data.Field, names []string, row int) []map[string]any {
+// collectAttributeKeyValues builds Grafana tag pairs for one attribute family.
+// Prefer greptime_trace_v2 JSON2 object column (exact name jsonColumn) when present;
+// otherwise fold flattened greptime_trace_v1 columns listed in names.
+func collectAttributeKeyValues(fieldByName map[string]*data.Field, names []string, row int, jsonColumn string) []map[string]any {
+	if unpacked := unpackJSONObjectField(fieldByName, jsonColumn, row); len(unpacked) > 0 {
+		return unpacked
+	}
 	out := make([]map[string]any, 0, len(names))
 	for _, name := range names {
+		if strings.EqualFold(name, jsonColumn) {
+			// Whole JSON column with non-object / empty value — skip.
+			continue
+		}
 		f := fieldByName[strings.ToLower(name)]
 		if f == nil {
 			continue
@@ -218,6 +234,84 @@ func collectKeyValues(fieldByName map[string]*data.Field, names []string, row in
 		out = append(out, map[string]any{"key": name, "value": v})
 	}
 	return out
+}
+
+func unpackJSONObjectField(fieldByName map[string]*data.Field, column string, row int) []map[string]any {
+	f := fieldByName[strings.ToLower(column)]
+	if f == nil {
+		return nil
+	}
+	obj, ok := asJSONObject(valueAt(f, row))
+	if !ok || len(obj) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, map[string]any{"key": k, "value": normalizeTagValue(obj[k])})
+	}
+	return out
+}
+
+func asJSONObject(v any) (map[string]any, bool) {
+	if v == nil {
+		return nil, false
+	}
+	switch t := v.(type) {
+	case map[string]any:
+		return t, true
+	case json.RawMessage:
+		return parseJSONObject([]byte(t))
+	case []byte:
+		return parseJSONObject(t)
+	case string:
+		if strings.TrimSpace(t) == "" {
+			return nil, false
+		}
+		return parseJSONObject([]byte(t))
+	default:
+		// Last resort: marshal then parse (e.g. map[string]string from some drivers).
+		raw, err := json.Marshal(t)
+		if err != nil {
+			return nil, false
+		}
+		return parseJSONObject(raw)
+	}
+}
+
+func parseJSONObject(raw []byte) (map[string]any, bool) {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, false
+	}
+	return obj, true
+}
+
+func normalizeTagValue(v any) any {
+	switch t := v.(type) {
+	case nil:
+		return nil
+	case string, float64, bool:
+		return t
+	case json.Number:
+		if i, err := t.Int64(); err == nil {
+			return float64(i)
+		}
+		if f, err := t.Float64(); err == nil {
+			return f
+		}
+		return t.String()
+	default:
+		raw, err := json.Marshal(t)
+		if err != nil {
+			return fmt.Sprint(t)
+		}
+		return string(raw)
+	}
 }
 
 func marshalKeyValues(kvs []map[string]any) json.RawMessage {
