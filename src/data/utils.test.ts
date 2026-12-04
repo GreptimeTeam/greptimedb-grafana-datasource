@@ -154,6 +154,7 @@ describe('transformQueryResponseWithTraceAndLogLinks', () => {
 
   it('inserts links into trace query. Copy trace columns, default log columns.', async () => {
     const mockDatasource = newMockDatasource();
+    jest.spyOn(mockDatasource, 'getDefaultLogsTable').mockReturnValue('otel_logs');
     const getDefaultTraceDatabase = jest.spyOn(mockDatasource, 'getDefaultTraceDatabase');
     const getDefaultTraceTable = jest.spyOn(mockDatasource, 'getDefaultTraceTable');
     const getDefaultTraceColumns = jest.spyOn(mockDatasource, 'getDefaultTraceColumns');
@@ -182,6 +183,7 @@ describe('transformQueryResponseWithTraceAndLogLinks', () => {
 
   it('inserts links into logs query. Copy logs columns, default trace columns.', async () => {
     const mockDatasource = newMockDatasource();
+    jest.spyOn(mockDatasource, 'getDefaultLogsTable').mockReturnValue('otel_logs');
     const getDefaultTraceDatabase = jest.spyOn(mockDatasource, 'getDefaultTraceDatabase');
     const getDefaultTraceTable = jest.spyOn(mockDatasource, 'getDefaultTraceTable');
     const getDefaultTraceColumns = jest.spyOn(mockDatasource, 'getDefaultTraceColumns');
@@ -203,13 +205,14 @@ describe('transformQueryResponseWithTraceAndLogLinks', () => {
     expect(getDefaultTraceTable).toHaveBeenCalled();
     expect(getDefaultTraceColumns).toHaveBeenCalled();
     expect(getDefaultLogsDatabase).not.toHaveBeenCalled();
-    expect(getDefaultLogsTable).not.toHaveBeenCalled();
+    expect(getDefaultLogsTable).toHaveBeenCalled();
     // getLogsTraceIdColumn() reads default log columns when attaching the linked logs query.
     expect(getDefaultLogsColumns).toHaveBeenCalled();
   });
 
   it('embeds a serializable datasource ref (not the live instance) in trace/log link queries', () => {
     const mockDatasource = newMockDatasource();
+    jest.spyOn(mockDatasource, 'getDefaultLogsTable').mockReturnValue('otel_logs');
     // Live instance forms a cycle once CustomVariableSupport is wired.
     expect(mockDatasource.variables).toBeDefined();
     expect((mockDatasource.variables as { datasource?: Datasource }).datasource).toBe(mockDatasource);
@@ -226,6 +229,36 @@ describe('transformQueryResponseWithTraceAndLogLinks', () => {
       // Grafana Explore walks / JSON.stringifies internal.query; this must not throw.
       expect(() => JSON.stringify(link.internal!.query)).not.toThrow();
     }
+  });
+
+  it('attaches View trace/logs links only to the traceID field, not tags/serviceTags', () => {
+    const mockDatasource = newMockDatasource();
+    jest.spyOn(mockDatasource, 'getDefaultLogsTable').mockReturnValue('otel_logs');
+    const [request, response] = buildTestRequestResponse({
+      queryType: QueryType.Traces,
+      columns: [
+        { name: 'trace_id', hint: ColumnHint.TraceId },
+        { name: 'span_attributes', hint: ColumnHint.TraceTags },
+        { name: 'resource_attributes', hint: ColumnHint.TraceServiceTags },
+      ],
+    });
+
+    response.data[0].fields.push(
+      { name: 'tags', type: FieldType.other, config: {}, values: [[{ key: 'http.method', value: 'GET' }]] },
+      { name: 'serviceTags', type: FieldType.other, config: {}, values: [[{ key: 'service.name', value: 'frontend' }]] },
+      { name: 'span_attributes', type: FieldType.other, config: {}, values: [{}] },
+      { name: 'resource_attributes', type: FieldType.other, config: {}, values: [{}] },
+    );
+
+    const out = transformQueryResponseWithTraceAndLogLinks(mockDatasource, request, response);
+    const byName = Object.fromEntries(out.data[0].fields.map((f) => [f.name, f]));
+
+    expect(byName.traceID.config.links).toHaveLength(2);
+    expect(byName.traceID.config.links!.map((l) => l.title)).toEqual(['View trace', 'View logs']);
+    expect(byName.tags.config.links).toBeUndefined();
+    expect(byName.serviceTags.config.links).toBeUndefined();
+    expect(byName.span_attributes.config.links).toBeUndefined();
+    expect(byName.resource_attributes.config.links).toBeUndefined();
   });
 });
 
