@@ -40,17 +40,22 @@ export const useTraceDefaultsOnMount = (datasource: Datasource, isNewQuery: bool
 };
 
 /**
- * Sets OTEL Trace columns automatically when OTEL is enabled
- * Does not run if OTEL is already enabled, only when it's changed.
+ * Sets OTEL Trace columns automatically when OTEL is enabled.
+ * Re-applies when the table changes so a full editor reset (SetTable) still
+ * gets the OTel column map after switching tables.
  */
-export const useOtelColumns = (otelEnabled: boolean, otelVersion: string, builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>) => {
+export const useOtelColumns = (otelEnabled: boolean, otelVersion: string, table: string, builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>) => {
   const didSetColumns = useRef<boolean>(false);
+  const lastTable = useRef<string>(table || '');
   if (!otelEnabled) {
+    didSetColumns.current = false;
+  }
+  if (table !== lastTable.current) {
     didSetColumns.current = false;
   }
 
   useEffect(() => {
-    if (!otelEnabled || didSetColumns.current) {
+    if (!otelEnabled || !table || didSetColumns.current) {
       return;
     }
 
@@ -65,6 +70,7 @@ export const useOtelColumns = (otelEnabled: boolean, otelVersion: string, builde
       columns.push({ name, hint });
     });
 
+    lastTable.current = table;
     builderOptionsDispatch(setOptions({
       columns,
       meta: {
@@ -72,7 +78,53 @@ export const useOtelColumns = (otelEnabled: boolean, otelVersion: string, builde
       }
     }));
     didSetColumns.current = true;
-  }, [otelEnabled, otelVersion, builderOptionsDispatch]);
+  }, [otelEnabled, otelVersion, table, builderOptionsDispatch]);
+};
+
+/**
+ * Applies datasource default trace columns when the table changes.
+ * SetTable resets the editor (clears columns); this re-seeds them the same way
+ * first-load does via useTraceDefaultsOnMount. Skips when OTel is enabled —
+ * useOtelColumns owns that path.
+ */
+export const useDefaultColumns = (
+  datasource: Datasource,
+  table: string,
+  otelEnabled: boolean,
+  isNewQuery: boolean,
+  builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>
+) => {
+  const appliedDefaultColumns = useRef<boolean>(!isNewQuery);
+  const lastTable = useRef<string>(table || '');
+  if (table !== lastTable.current) {
+    appliedDefaultColumns.current = false;
+  }
+
+  useEffect(() => {
+    if (!table || appliedDefaultColumns.current || otelEnabled) {
+      return;
+    }
+
+    const defaultColumns = datasource.getDefaultTraceColumns();
+    const nextColumns: SelectedColumn[] = [];
+    for (let [hint, colName] of defaultColumns) {
+      nextColumns.push({ name: colName, hint });
+    }
+
+    lastTable.current = table;
+    appliedDefaultColumns.current = true;
+
+    if (nextColumns.length === 0) {
+      return;
+    }
+
+    builderOptionsDispatch(setOptions({
+      columns: nextColumns,
+      meta: {
+        traceDurationUnit: datasource.getDefaultTraceDurationUnit(),
+      }
+    }));
+  }, [datasource, table, otelEnabled, builderOptionsDispatch]);
 };
 
 // Apply default filters on table change

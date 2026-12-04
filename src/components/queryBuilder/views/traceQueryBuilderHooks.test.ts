@@ -1,7 +1,7 @@
 import { renderHook } from '@testing-library/react';
-import { useTraceDefaultsOnMount, useOtelColumns, useDefaultFilters } from './traceQueryBuilderHooks';
+import { useTraceDefaultsOnMount, useOtelColumns, useDefaultColumns, useDefaultFilters } from './traceQueryBuilderHooks';
 import { mockDatasource } from '__mocks__/datasource';
-import { ColumnHint, FilterOperator, QueryBuilderOptions, SelectedColumn } from 'types/queryBuilder';
+import { ColumnHint, FilterOperator, QueryBuilderOptions, SelectedColumn, TimeUnit } from 'types/queryBuilder';
 import { setOptions } from 'hooks/useBuilderOptionsState';
 import otel from 'otel';
 
@@ -49,17 +49,11 @@ describe('useTraceDefaultsOnMount', () => {
 
 describe('useOtelColumns', () => {
   const testOtelVersion = otel.getLatestVersion();
-
-  it('should not call builderOptionsDispatch if OTEL is already enabled', async () => {
-    const builderOptionsDispatch = jest.fn();
-    renderHook(() => useOtelColumns(true, testOtelVersion.version, builderOptionsDispatch));
-
-    expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
-  });
+  const tableName = 'opentelemetry_traces';
 
   it('should not call builderOptionsDispatch if OTEL is disabled', async () => {
     const builderOptionsDispatch = jest.fn();
-    renderHook(() => useOtelColumns(true, testOtelVersion.version, builderOptionsDispatch));
+    renderHook(() => useOtelColumns(false, testOtelVersion.version, tableName, builderOptionsDispatch));
 
     expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
   });
@@ -68,9 +62,12 @@ describe('useOtelColumns', () => {
     const builderOptionsDispatch = jest.fn();
 
     let otelEnabled = false;
-    const hook = renderHook(enabled => useOtelColumns(enabled, testOtelVersion.version, builderOptionsDispatch), { initialProps: otelEnabled });
+    const hook = renderHook(
+      ({ enabled, table }) => useOtelColumns(enabled, testOtelVersion.version, table, builderOptionsDispatch),
+      { initialProps: { enabled: otelEnabled, table: tableName } }
+    );
     otelEnabled = true;
-    hook.rerender(otelEnabled);
+    hook.rerender({ enabled: otelEnabled, table: tableName });
 
     const columns: SelectedColumn[] = [];
     testOtelVersion.traceColumnMap.forEach((v, k) => columns.push({ name: v, hint: k }));
@@ -88,16 +85,93 @@ describe('useOtelColumns', () => {
   it('should not call builderOptionsDispatch after OTEL columns are set', async () => {
     const builderOptionsDispatch = jest.fn();
 
-    let otelEnabled = false; // OTEL is off
-    const hook = renderHook(enabled => useOtelColumns(enabled, testOtelVersion.version, builderOptionsDispatch), { initialProps: otelEnabled });
+    let otelEnabled = false;
+    const hook = renderHook(
+      ({ enabled, table }) => useOtelColumns(enabled, testOtelVersion.version, table, builderOptionsDispatch),
+      { initialProps: { enabled: otelEnabled, table: tableName } }
+    );
     otelEnabled = true;
-    hook.rerender(otelEnabled); // OTEL is on, columns are set
-    hook.rerender(otelEnabled); // OTEL still on, should not set again
+    hook.rerender({ enabled: otelEnabled, table: tableName });
+    hook.rerender({ enabled: otelEnabled, table: tableName });
 
     expect(builderOptionsDispatch).toHaveBeenCalledTimes(1);
   });
+
+  it('should re-apply OTEL columns when table changes', async () => {
+    const builderOptionsDispatch = jest.fn();
+
+    const hook = renderHook(
+      ({ enabled, table }) => useOtelColumns(enabled, testOtelVersion.version, table, builderOptionsDispatch),
+      { initialProps: { enabled: false, table: tableName } }
+    );
+    hook.rerender({ enabled: true, table: tableName });
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(1);
+
+    hook.rerender({ enabled: true, table: 'other_traces' });
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(2);
+  });
 });
 
+describe('useDefaultColumns', () => {
+  beforeEach(() => {
+    jest.spyOn(mockDatasource, 'getDefaultTraceColumns').mockReturnValue(
+      new Map<ColumnHint, string>([
+        [ColumnHint.Time, 'timestamp'],
+        [ColumnHint.TraceId, 'trace_id'],
+      ])
+    );
+    jest.spyOn(mockDatasource, 'getDefaultTraceDurationUnit').mockReturnValue(TimeUnit.Nanoseconds);
+  });
+
+  it('should apply default columns for a new query', () => {
+    const builderOptionsDispatch = jest.fn();
+    renderHook(() => useDefaultColumns(mockDatasource, 'e2e_traces', false, true, builderOptionsDispatch));
+
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(1);
+    expect(builderOptionsDispatch).toHaveBeenCalledWith(
+      expect.objectContaining(
+        setOptions({
+          columns: [
+            { name: 'timestamp', hint: ColumnHint.Time },
+            { name: 'trace_id', hint: ColumnHint.TraceId },
+          ],
+          meta: { traceDurationUnit: TimeUnit.Nanoseconds },
+        })
+      )
+    );
+  });
+
+  it('should not apply defaults when OTel is enabled', () => {
+    const builderOptionsDispatch = jest.fn();
+    renderHook(() => useDefaultColumns(mockDatasource, 'e2e_traces', true, true, builderOptionsDispatch));
+
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
+  });
+
+  it('should re-apply defaults when table changes', () => {
+    const builderOptionsDispatch = jest.fn();
+    const hook = renderHook(
+      ({ table }) => useDefaultColumns(mockDatasource, table, false, false, builderOptionsDispatch),
+      { initialProps: { table: 'e2e_traces' } }
+    );
+
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
+
+    hook.rerender({ table: 'opentelemetry_traces' });
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(1);
+    expect(builderOptionsDispatch).toHaveBeenCalledWith(
+      expect.objectContaining(
+        setOptions({
+          columns: [
+            { name: 'timestamp', hint: ColumnHint.Time },
+            { name: 'trace_id', hint: ColumnHint.TraceId },
+          ],
+          meta: { traceDurationUnit: TimeUnit.Nanoseconds },
+        })
+      )
+    );
+  });
+});
 
 describe('useDefaultFilters', () => {
   it('should call builderOptionsDispatch when query is new', async () => {
