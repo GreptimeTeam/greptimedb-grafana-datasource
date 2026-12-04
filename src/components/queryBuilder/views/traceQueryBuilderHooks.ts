@@ -49,11 +49,20 @@ export const useTraceDefaultsOnMount = (datasource: Datasource, isNewQuery: bool
 
 /**
  * Sets OTEL Trace columns automatically when OTEL is enabled.
- * Re-applies when the table changes so a full editor reset (SetTable) still
- * gets the OTel column map after switching tables.
+ * Applies for a new query, when the table changes (SetTable resets columns),
+ * or when the user turns OTel on. An existing query's saved columns are never
+ * overwritten on mount.
  */
-export const useOtelColumns = (otelEnabled: boolean, otelVersion: string, table: string, builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>) => {
-  const didSetColumns = useRef<boolean>(false);
+export const useOtelColumns = (
+  otelEnabled: boolean,
+  otelVersion: string,
+  table: string,
+  isNewQuery: boolean,
+  builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>
+) => {
+  // Existing queries already carry their column mapping; only initialize when
+  // there was no value yet (new query / table reset / OTel toggled on).
+  const didSetColumns = useRef<boolean>(!isNewQuery);
   const lastTable = useRef<string>(table || '');
   if (!otelEnabled) {
     didSetColumns.current = false;
@@ -138,24 +147,27 @@ export const useDefaultColumns = (
 /**
  * After table schema loads, fill any missing attribute-column hints
  * (tags / service tags / events / status) when the physical OTel column names
- * are present. Runs at most once per table so clearing a field (e.g. Events
- * Prefix) is not immediately overwritten by another backfill.
+ * are present. Only runs for a new query or after a table switch (where the
+ * editor was reset); an existing query's saved columns are left untouched.
  */
 export const useAttributeColumnBackfill = (
   allColumns: readonly TableColumn[],
   table: string,
   otelEnabled: boolean,
   currentColumns: SelectedColumn[] | undefined,
+  isNewQuery: boolean,
   builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>
 ) => {
-  const backfilledTable = useRef<string>('');
+  // Existing queries already have explicit columns; do not auto-fill them.
+  const applied = useRef<boolean>(!isNewQuery);
+  const lastTable = useRef<string>(table || '');
+  if (table !== lastTable.current) {
+    lastTable.current = table;
+    applied.current = false;
+  }
 
   useEffect(() => {
-    if (otelEnabled || !table || allColumns.length === 0) {
-      return;
-    }
-    // Already attempted backfill for this table — respect later user edits.
-    if (backfilledTable.current === table) {
+    if (otelEnabled || !table || allColumns.length === 0 || applied.current) {
       return;
     }
 
@@ -181,7 +193,7 @@ export const useAttributeColumnBackfill = (
     }
 
     // Mark done even when nothing to add, so we don't keep re-checking on edits.
-    backfilledTable.current = table;
+    applied.current = true;
     if (additions.length === 0) {
       return;
     }
