@@ -554,6 +554,46 @@ describe('SQL Generator', () => {
     expect(sql).toEqual(expectedSqlParts.join(' '));
   });
 
+  it('trace ID query uses the configured trace ID column and ignores search filters', () => {
+    const opts: QueryBuilderOptions = {
+      database: 'public',
+      table: 'e2e_traces',
+      queryType: QueryType.Traces,
+      columns: [
+        { name: 'traceID', type: 'String', hint: ColumnHint.TraceId },
+        { name: 'ParentSpanId', type: 'String', hint: ColumnHint.TraceParentSpanId },
+        { name: 'Timestamp', type: 'Timestamp', hint: ColumnHint.Time },
+      ],
+      filters: [
+        {
+          filterType: 'custom',
+          condition: 'AND',
+          hint: ColumnHint.TraceParentSpanId,
+          key: '',
+          operator: FilterOperator.IsNullOrEmpty,
+          type: 'string',
+        },
+        {
+          filterType: 'custom',
+          condition: 'AND',
+          hint: ColumnHint.Time,
+          key: '',
+          operator: FilterOperator.WithInGrafanaTimeRange,
+          type: 'datetime',
+        },
+      ],
+      meta: { isTraceIdMode: true, traceId: "a'b" },
+      limit: 100,
+    };
+
+    const sql = generateSql(opts);
+    // Uses the mapped column (not a hard-coded trace_id) and escapes the value.
+    expect(sql).toEqual(`SELECT * FROM "public"."e2e_traces" WHERE "traceID" = 'a''b' LIMIT 100`);
+    // Trace Search filters must not leak into the Trace ID lookup.
+    expect(sql).not.toContain('ParentSpanId');
+    expect(sql).not.toContain('$__timeFilter');
+  });
+
   it('generates trace search query', () => {
     const opts: QueryBuilderOptions = {
       database: 'default',
