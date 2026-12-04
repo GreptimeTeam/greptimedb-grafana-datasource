@@ -34,7 +34,7 @@ export const DatabaseSelect = (props: DatabaseSelectProps) => {
   }, [datasource, database, onDatabaseChange]);
 
   return (
-    <div data-testid="query-builder-database-select">
+    <div data-testid="query-builder-database-select" style={{ display: 'flex', alignItems: 'center' }}>
       <InlineFormLabel width={8} className="query-keyword" tooltip={tooltip}>
         {label}
       </InlineFormLabel>
@@ -78,7 +78,7 @@ export const TableSelect = (props: TableSelectProps) => {
   }, [database, table, tables, datasource, onTableChange]);
 
   return (
-    <div data-testid="query-builder-table-select">
+    <div data-testid="query-builder-table-select" style={{ display: 'flex', alignItems: 'center' }}>
       <InlineFormLabel width={8} className="query-keyword" tooltip={tooltip}>
         {label}
       </InlineFormLabel>

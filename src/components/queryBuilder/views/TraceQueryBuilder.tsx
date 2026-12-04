@@ -39,7 +39,7 @@ interface TraceQueryBuilderState {
   durationUnit: TimeUnit;
   tagsColumn: SelectedColumn[];
   serviceTagsColumn?: SelectedColumn[];
-  eventsColumnPrefix?: SelectedColumn;
+  eventsColumnPrefix?: SelectedColumn | string;
   traceId: string;
   orderBy: OrderBy[];
   limit: number;
