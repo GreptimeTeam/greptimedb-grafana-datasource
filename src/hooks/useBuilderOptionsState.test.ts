@@ -70,12 +70,17 @@ describe('reducer', () => {
     expect(nextState.queryType).toEqual(QueryType.Logs);
     expect(nextState.groupBy).toBeFalsy();
   });
-  it('applies SetTable to reset settings but preserve db/queryType', async () => {
+  it('applies SetTable to reset settings but preserve db/queryType/otel meta', async () => {
     const prevState = buildInitialState({
       database: 'prev_db',
       table: 'prev_table',
       queryType: QueryType.Logs,
-      groupBy: ['will', 'be', 'reset']
+      groupBy: ['will', 'be', 'reset'],
+      meta: {
+        otelEnabled: true,
+        otelVersion: 'latest',
+        traceDurationUnit: 'nanoseconds' as any,
+      }
     });
     const action = setTable('next_table');
 
@@ -84,6 +89,9 @@ describe('reducer', () => {
     expect(nextState.table).toEqual('next_table');
     expect(nextState.queryType).toEqual(QueryType.Logs);
     expect(nextState.groupBy).toBeFalsy();
+    expect(nextState.meta?.otelEnabled).toEqual(true);
+    expect(nextState.meta?.otelVersion).toEqual('latest');
+    expect(nextState.meta?.traceDurationUnit).toEqual('nanoseconds');
   });
   it('applies SetOtelEnabled action', async () => {
     const prevState = buildInitialState({

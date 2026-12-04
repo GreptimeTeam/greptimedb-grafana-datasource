@@ -86,11 +86,17 @@ const actions = new Map<BuilderOptionsActionType, Reducer<QueryBuilderOptions, B
     });
   }],
   [BuilderOptionsActionType.SetTable, (state: QueryBuilderOptions, action: BuilderOptionsReducerAction): QueryBuilderOptions => {
-    // Reset editor when table changes
+    // Reset editor when table changes, but keep OTel toggle so column remapping
+    // hooks can re-apply the OTel map for the new table.
     return buildInitialState({
       database: state.database,
       table: action.payload.table,
-      queryType: state.queryType
+      queryType: state.queryType,
+      meta: {
+        otelEnabled: state.meta?.otelEnabled,
+        otelVersion: state.meta?.otelVersion,
+        traceDurationUnit: state.meta?.traceDurationUnit,
+      }
     });
   }],
   [BuilderOptionsActionType.SetOtelEnabled, (state: QueryBuilderOptions, action: BuilderOptionsReducerAction): QueryBuilderOptions => {
