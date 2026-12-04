@@ -119,13 +119,14 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
   }, builderState);
 
   useTraceDefaultsOnMount(datasource, isNewQuery, builderOptions, builderOptionsDispatch);
-  useOtelColumns(builderState.otelEnabled, builderState.otelVersion, builderOptions.table, builderOptionsDispatch);
+  useOtelColumns(builderState.otelEnabled, builderState.otelVersion, builderOptions.table, isNewQuery, builderOptionsDispatch);
   useDefaultColumns(datasource, builderOptions.table, builderState.otelEnabled, isNewQuery, builderOptionsDispatch);
   useAttributeColumnBackfill(
     allColumns,
     builderOptions.table,
     builderState.otelEnabled,
     builderOptions.columns,
+    isNewQuery,
     builderOptionsDispatch
   );
   useDefaultFilters(builderOptions.table, builderState.isTraceIdMode, isNewQuery, builderOptionsDispatch);
