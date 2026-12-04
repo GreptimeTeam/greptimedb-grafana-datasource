@@ -238,6 +238,47 @@ describe('GreptimeDatasource', () => {
     });
   });
 
+  describe('getDefaultTraceColumns', () => {
+    it('maps only configured trace columns (no OTel attribute fallback)', () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.traces = {
+        traceIdColumn: 'trace_id',
+        spanIdColumn: 'span_id',
+        serviceNameColumn: 'service_name',
+      } as any;
+
+      const columns = ds.getDefaultTraceColumns();
+      expect(columns.get(ColumnHint.TraceId)).toBe('trace_id');
+      expect(columns.get(ColumnHint.TraceSpanId)).toBe('span_id');
+      expect(columns.get(ColumnHint.TraceServiceName)).toBe('service_name');
+      // Unset attribute columns must not be guessed from OTel names.
+      expect(columns.has(ColumnHint.TraceTags)).toBe(false);
+      expect(columns.has(ColumnHint.TraceServiceTags)).toBe(false);
+      expect(columns.has(ColumnHint.TraceEventsPrefix)).toBe(false);
+    });
+
+    it('maps attribute columns when configured', () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.traces = {
+        traceIdColumn: 'trace_id',
+        tagsColumn: 'span_attributes',
+        serviceTagsColumn: 'resource_attributes',
+        eventsColumnPrefix: 'span_events',
+      } as any;
+
+      const columns = ds.getDefaultTraceColumns();
+      expect(columns.get(ColumnHint.TraceTags)).toBe('span_attributes');
+      expect(columns.get(ColumnHint.TraceServiceTags)).toBe('resource_attributes');
+      expect(columns.get(ColumnHint.TraceEventsPrefix)).toBe('span_events');
+    });
+
+    it('returns an empty map when trace settings are absent', () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.traces = undefined;
+      expect(ds.getDefaultTraceColumns().size).toBe(0);
+    });
+  });
+
   describe('fetchPathsForJSONColumns', () => {
     it('samples the JSON column with LIMIT when database and table are provided', async () => {
       const ds = cloneDeep(mockDatasource);
