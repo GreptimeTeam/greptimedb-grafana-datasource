@@ -102,18 +102,14 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
         typeof c === 'object' && c !== null && Boolean((c as SelectedColumn).name?.trim())
     );
 
-    // Trace ID waterfall needs every span for that id. Drop Search-only defaults
-    // (e.g. parent_span_id IS NULL) when switching into Trace ID mode.
-    const enteringTraceIdMode = next.isTraceIdMode && !builderState.isTraceIdMode;
-    const nextFilters = enteringTraceIdMode
-      ? (next.filters || []).filter((f) => f.hint === ColumnHint.Time)
-      : next.filters;
-
+    // Trace Search filters stay untouched when switching modes: Trace ID builds
+    // its own predicate from the trace ID column, so it must not consume or
+    // rewrite the search filters (doing so lost them on mode round-trips).
     builderOptionsDispatch(setOptions({
       columns: nextColumns,
       orderBy: next.orderBy,
       limit: next.limit,
-      filters: nextFilters,
+      filters: next.filters,
       meta: {
         isTraceIdMode: next.isTraceIdMode,
         traceDurationUnit: next.durationUnit,
@@ -123,13 +119,14 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
   }, builderState);
 
   useTraceDefaultsOnMount(datasource, isNewQuery, builderOptions, builderOptionsDispatch);
-  useOtelColumns(builderState.otelEnabled, builderState.otelVersion, builderOptions.table, builderOptionsDispatch);
+  useOtelColumns(builderState.otelEnabled, builderState.otelVersion, builderOptions.table, isNewQuery, builderOptionsDispatch);
   useDefaultColumns(datasource, builderOptions.table, builderState.otelEnabled, isNewQuery, builderOptionsDispatch);
   useAttributeColumnBackfill(
     allColumns,
     builderOptions.table,
     builderState.otelEnabled,
     builderOptions.columns,
+    isNewQuery,
     builderOptionsDispatch
   );
   useDefaultFilters(builderOptions.table, builderState.isTraceIdMode, isNewQuery, builderOptionsDispatch);
@@ -318,14 +315,17 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
           onOrderByChange={onOptionChange('orderBy')}
         />
         <LimitEditor limit={builderState.limit} onLimitChange={onOptionChange('limit')} />
-        <FiltersEditor
-          allColumns={allColumns}
-          filters={builderState.filters}
-          onFiltersChange={onOptionChange('filters')}
-          datasource={datasource}
-          database={builderOptions.database}
-          table={builderOptions.table}
-        />
+        {/* Filters belong to Trace Search; Trace ID is an exact lookup. */}
+        {!builderState.isTraceIdMode && (
+          <FiltersEditor
+            allColumns={allColumns}
+            filters={builderState.filters}
+            onFiltersChange={onOptionChange('filters')}
+            datasource={datasource}
+            database={builderOptions.database}
+            table={builderOptions.table}
+          />
+        )}
       </Collapse>
       {builderState.isTraceIdMode && <TraceIdInput traceId={builderState.traceId} onChange={onOptionChange('traceId')} />}
     </div>

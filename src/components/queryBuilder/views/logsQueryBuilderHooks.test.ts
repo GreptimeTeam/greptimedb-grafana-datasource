@@ -83,7 +83,7 @@ describe('useOtelColumns', () => {
     jest.spyOn(mockDatasource, 'shouldSelectLogContextColumns').mockReturnValue(false);
     const builderOptionsDispatch = jest.fn();
 
-    renderHook(() => useOtelColumns(mockDatasource, true, testOtelVersion.version, builderOptionsDispatch));
+    renderHook(() => useOtelColumns(mockDatasource, true, testOtelVersion.version, 'logs', false, builderOptionsDispatch));
 
     expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
   });
@@ -93,7 +93,7 @@ describe('useOtelColumns', () => {
     // Should not be included, since shouldSelectLogContextColumns returns false
     jest.spyOn(mockDatasource, 'getLogContextColumnNames').mockReturnValue(['SampleColumn']);
     const builderOptionsDispatch = jest.fn();
-    renderHook(() => useOtelColumns(mockDatasource, true, testOtelVersion.version, builderOptionsDispatch));
+    renderHook(() => useOtelColumns(mockDatasource, true, testOtelVersion.version, 'logs', false, builderOptionsDispatch));
 
     expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
   });
@@ -103,7 +103,7 @@ describe('useOtelColumns', () => {
     const builderOptionsDispatch = jest.fn();
 
     let otelEnabled = false;
-    const hook = renderHook(enabled => useOtelColumns(mockDatasource, enabled, testOtelVersion.version, builderOptionsDispatch), { initialProps: otelEnabled });
+    const hook = renderHook(enabled => useOtelColumns(mockDatasource, enabled, testOtelVersion.version, 'logs', true, builderOptionsDispatch), { initialProps: otelEnabled });
     otelEnabled = true;
     hook.rerender(otelEnabled);
 
@@ -122,7 +122,7 @@ describe('useOtelColumns', () => {
     const builderOptionsDispatch = jest.fn();
 
     let otelEnabled = false;
-    const hook = renderHook(enabled => useOtelColumns(mockDatasource, enabled, testOtelVersion.version, builderOptionsDispatch), { initialProps: otelEnabled });
+    const hook = renderHook(enabled => useOtelColumns(mockDatasource, enabled, testOtelVersion.version, 'logs', true, builderOptionsDispatch), { initialProps: otelEnabled });
     otelEnabled = true;
     hook.rerender(otelEnabled);
 
@@ -140,7 +140,7 @@ describe('useOtelColumns', () => {
     const builderOptionsDispatch = jest.fn();
 
     let otelEnabled = false; // OTEL is off
-    const hook = renderHook(enabled => useOtelColumns(mockDatasource, enabled, testOtelVersion.version, builderOptionsDispatch), { initialProps: otelEnabled });
+    const hook = renderHook(enabled => useOtelColumns(mockDatasource, enabled, testOtelVersion.version, 'logs', true, builderOptionsDispatch), { initialProps: otelEnabled });
     otelEnabled = true;
     hook.rerender(otelEnabled); // OTEL is on, columns are set
     hook.rerender(otelEnabled); // OTEL still on, should not set again

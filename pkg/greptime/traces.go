@@ -54,12 +54,17 @@ func TransformTraceDetailFrame(frame *data.Frame, columns []BuilderColumn, durat
 		fieldByName[strings.ToLower(f.Name)] = f
 	}
 
-	// Attribute families are hint-only: clearing Tags / Service Tags / Events in
-	// Query Builder must stop them from appearing. Prefixed children (e.g.
-	// span_attributes.*) are discovered only under a configured hint prefix.
+	// Attribute families follow Query Builder hints when columns are mapped
+	// (clearing Tags / Service Tags / Events hides them). Raw SQL has no builder
+	// columns, so fall back to discovering OTel attribute columns from the frame.
+	rawSQL := len(columns) == 0
 	tagNames := expandHintedAttributeColumns(fieldByName, columnNamesByHint(columns, hintTraceTags))
 	serviceTagNames := expandHintedAttributeColumns(fieldByName, columnNamesByHint(columns, hintTraceServiceTags))
-	hasTagHints := len(columnNamesByHint(columns, hintTraceTags)) > 0
+	if rawSQL {
+		tagNames = autoDiscoverAttributeColumns(fieldByName, "span_attributes")
+		serviceTagNames = autoDiscoverAttributeColumns(fieldByName, "resource_attributes")
+	}
+	hasTagHints := len(tagNames) > 0
 
 	// Core identity fields: builder hint wins; Grafana/OTel aliases are fallback
 	// so partial configs and SELECT * still produce a waterfall.
@@ -90,6 +95,9 @@ func TransformTraceDetailFrame(frame *data.Frame, columns []BuilderColumn, durat
 	logsJSON := make([]json.RawMessage, rowCount)
 
 	eventsField := findFieldByHint(fieldByName, columns, hintTraceEventsPrefix)
+	if eventsField == nil && rawSQL {
+		eventsField = fieldByName["span_events"]
+	}
 
 	durationIsAlreadyMs := durationField != nil && strings.EqualFold(durationField.Name, "duration")
 	durationIsMsAlias := durationField != nil && strings.EqualFold(durationField.Name, "dur_ms")
@@ -245,6 +253,27 @@ func expandHintedAttributeColumns(fieldByName map[string]*data.Field, hinted []s
 	}
 	sort.Strings(discovered)
 	return append(out, discovered...)
+}
+
+// autoDiscoverAttributeColumns returns the exact OTel attribute column (when the
+// frame has it) plus flattened children. Used for raw SQL without builder hints.
+func autoDiscoverAttributeColumns(fieldByName map[string]*data.Field, root string) []string {
+	rootLower := strings.ToLower(root)
+	var out []string
+	if f, ok := fieldByName[rootLower]; ok && f != nil {
+		out = append(out, f.Name)
+	}
+	var children []string
+	for lower, f := range fieldByName {
+		if f == nil {
+			continue
+		}
+		if strings.HasPrefix(lower, rootLower+".") {
+			children = append(children, f.Name)
+		}
+	}
+	sort.Strings(children)
+	return append(out, children...)
 }
 
 // collectAttributeKeyValues builds Grafana tag pairs from builder-mapped columns.

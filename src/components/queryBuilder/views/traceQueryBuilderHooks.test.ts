@@ -53,7 +53,15 @@ describe('useOtelColumns', () => {
 
   it('should not call builderOptionsDispatch if OTEL is disabled', async () => {
     const builderOptionsDispatch = jest.fn();
-    renderHook(() => useOtelColumns(false, testOtelVersion.version, tableName, builderOptionsDispatch));
+    renderHook(() => useOtelColumns(false, testOtelVersion.version, tableName, true, builderOptionsDispatch));
+
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
+  });
+
+  it('should not overwrite an existing query columns on mount', () => {
+    const builderOptionsDispatch = jest.fn();
+    // Existing query with OTel already enabled: keep its saved column mapping.
+    renderHook(() => useOtelColumns(true, testOtelVersion.version, tableName, false, builderOptionsDispatch));
 
     expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
   });
@@ -63,7 +71,7 @@ describe('useOtelColumns', () => {
 
     let otelEnabled = false;
     const hook = renderHook(
-      ({ enabled, table }) => useOtelColumns(enabled, testOtelVersion.version, table, builderOptionsDispatch),
+      ({ enabled, table }) => useOtelColumns(enabled, testOtelVersion.version, table, true, builderOptionsDispatch),
       { initialProps: { enabled: otelEnabled, table: tableName } }
     );
     otelEnabled = true;
@@ -87,7 +95,7 @@ describe('useOtelColumns', () => {
 
     let otelEnabled = false;
     const hook = renderHook(
-      ({ enabled, table }) => useOtelColumns(enabled, testOtelVersion.version, table, builderOptionsDispatch),
+      ({ enabled, table }) => useOtelColumns(enabled, testOtelVersion.version, table, true, builderOptionsDispatch),
       { initialProps: { enabled: otelEnabled, table: tableName } }
     );
     otelEnabled = true;
@@ -101,7 +109,7 @@ describe('useOtelColumns', () => {
     const builderOptionsDispatch = jest.fn();
 
     const hook = renderHook(
-      ({ enabled, table }) => useOtelColumns(enabled, testOtelVersion.version, table, builderOptionsDispatch),
+      ({ enabled, table }) => useOtelColumns(enabled, testOtelVersion.version, table, true, builderOptionsDispatch),
       { initialProps: { enabled: false, table: tableName } }
     );
     hook.rerender({ enabled: true, table: tableName });
@@ -190,7 +198,7 @@ describe('useAttributeColumnBackfill', () => {
     ];
 
     renderHook(() =>
-      useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', false, currentColumns, builderOptionsDispatch)
+      useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', false, currentColumns, true, builderOptionsDispatch)
     );
 
     expect(builderOptionsDispatch).toHaveBeenCalledTimes(1);
@@ -216,7 +224,28 @@ describe('useAttributeColumnBackfill', () => {
     ];
 
     renderHook(() =>
-      useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', false, currentColumns, builderOptionsDispatch)
+      useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', false, currentColumns, true, builderOptionsDispatch)
+    );
+
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
+  });
+
+  it('does not backfill an existing query on mount', () => {
+    const builderOptionsDispatch = jest.fn();
+    const currentColumns: SelectedColumn[] = [
+      { name: 'timestamp', hint: ColumnHint.Time },
+      { name: 'trace_id', hint: ColumnHint.TraceId },
+    ];
+
+    renderHook(() =>
+      useAttributeColumnBackfill(
+        tableColumns,
+        'opentelemetry_traces',
+        false,
+        currentColumns,
+        false,
+        builderOptionsDispatch
+      )
     );
 
     expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
@@ -225,7 +254,7 @@ describe('useAttributeColumnBackfill', () => {
   it('skips when OTel is enabled', () => {
     const builderOptionsDispatch = jest.fn();
     renderHook(() =>
-      useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', true, [], builderOptionsDispatch)
+      useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', true, [], true, builderOptionsDispatch)
     );
 
     expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
@@ -239,7 +268,7 @@ describe('useAttributeColumnBackfill', () => {
     ];
 
     renderHook(() =>
-      useAttributeColumnBackfill(noAttrColumns, 'e2e_traces', false, [{ name: 'trace_id', hint: ColumnHint.TraceId }], builderOptionsDispatch)
+      useAttributeColumnBackfill(noAttrColumns, 'e2e_traces', false, [{ name: 'trace_id', hint: ColumnHint.TraceId }], true, builderOptionsDispatch)
     );
 
     expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
@@ -261,7 +290,7 @@ describe('useAttributeColumnBackfill', () => {
 
     const hook = renderHook(
       ({ columns }) =>
-        useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', false, columns, builderOptionsDispatch),
+        useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', false, columns, true, builderOptionsDispatch),
       { initialProps: { columns: withEvents } }
     );
 
