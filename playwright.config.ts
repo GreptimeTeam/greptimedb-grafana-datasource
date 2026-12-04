@@ -13,8 +13,6 @@ import type { PluginOptions } from '@grafana/plugin-e2e';
  */
 export default defineConfig<PluginOptions>({
   testDir: './tests/e2e',
-  /* Seed the shared e2e fixtures before any spec runs (self-contained `yarn e2e`). */
-  globalSetup: './tests/e2e/global-setup.ts',
   /* Run tests in files in parallel */
   fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */

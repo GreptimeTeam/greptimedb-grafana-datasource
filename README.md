@@ -394,16 +394,11 @@ Yarn 1.x is required for this project. Execute these commands in code root folde
    docker compose up
    ```
 
-5. Run Playwright smoke tests (the shared `e2e_*` fixtures are seeded automatically by `globalSetup`)
-
-   ```bash
-   yarn e2e
-   ```
-
-   To seed manually (e.g. for local Explore testing), run:
+5. Seed e2e fixtures and run Playwright smoke tests
 
    ```bash
    bash scripts/seed-e2e.sh
+   yarn e2e
    ```
 
    Self-contained report (screenshots embedded as base64 — open from disk, no web server):

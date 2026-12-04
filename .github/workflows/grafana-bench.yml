@@ -93,6 +93,9 @@ jobs:
             ELAPSED=$((ELAPSED + 5))
           done
 
+      - name: Seed GreptimeDB e2e fixtures
+        run: bash scripts/seed-e2e.sh
+
       - name: Run Grafana Bench tests
         run: |
           docker run --rm \
