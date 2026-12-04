@@ -192,7 +192,31 @@ func TestTransformTraceDetailFrame_UnpacksSpanEventsAsLogs(t *testing.T) {
 	assert.Equal(t, "gen_ai.content.completion", logs[1]["name"])
 }
 
-func TestTransformTraceDetailFrame_AutoDiscoverFlattenedWithoutHints(t *testing.T) {
+func TestTransformTraceDetailFrame_SkipsEventsWithoutHint(t *testing.T) {
+	events := `[{"attributes":{"content":"x"},"name":"evt","time":"2026-12-03 07:40:03.610217+0000"}]`
+	frame := data.NewFrame("Result 1",
+		data.NewField("trace_id", nil, []*string{str("t1")}),
+		data.NewField("span_id", nil, []*string{str("s1")}),
+		data.NewField("service_name", nil, []*string{str("svc")}),
+		data.NewField("span_name", nil, []*string{str("op")}),
+		data.NewField("timestamp", nil, []time.Time{time.UnixMilli(1000)}),
+		data.NewField("duration_nano", nil, []*float64{f64(1_000_000)}),
+		data.NewField("span_events", nil, []*string{str(events)}),
+	)
+
+	// No TraceEventsPrefix hint — Events Prefix cleared in Query Builder.
+	out := TransformTraceDetailFrame(frame, nil, "nanoseconds")
+	require.NotNil(t, out)
+
+	logsField, idx := out.FieldByName("logs")
+	require.NotNil(t, logsField)
+	require.GreaterOrEqual(t, idx, 0)
+	var logs []map[string]any
+	require.NoError(t, json.Unmarshal(logsField.At(0).(json.RawMessage), &logs))
+	assert.Empty(t, logs)
+}
+
+func TestTransformTraceDetailFrame_NoAttributeHintsYieldsEmptyTags(t *testing.T) {
 	frame := data.NewFrame("Result 1",
 		data.NewField("trace_id", nil, []*string{str("t1")}),
 		data.NewField("span_id", nil, []*string{str("s1")}),
@@ -209,6 +233,34 @@ func TestTransformTraceDetailFrame_AutoDiscoverFlattenedWithoutHints(t *testing.
 
 	var tags []map[string]any
 	require.NoError(t, json.Unmarshal(out.Fields[7].At(0).(json.RawMessage), &tags))
+	assert.Empty(t, tags)
+
+	var serviceTags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[8].At(0).(json.RawMessage), &serviceTags))
+	assert.Empty(t, serviceTags)
+}
+
+func TestTransformTraceDetailFrame_ExpandsFlattenedChildrenUnderHintPrefix(t *testing.T) {
+	frame := data.NewFrame("Result 1",
+		data.NewField("trace_id", nil, []*string{str("t1")}),
+		data.NewField("span_id", nil, []*string{str("s1")}),
+		data.NewField("service_name", nil, []*string{str("api")}),
+		data.NewField("span_name", nil, []*string{str("op")}),
+		data.NewField("timestamp", nil, []time.Time{time.UnixMilli(1000)}),
+		data.NewField("duration_nano", nil, []*float64{f64(1_000_000)}),
+		data.NewField("span_attributes.http.method", nil, []*string{str("GET")}),
+		data.NewField("resource_attributes.service.version", nil, []*string{str("1")}),
+	)
+
+	columns := []BuilderColumn{
+		{Name: "span_attributes", Hint: hintTraceTags},
+		{Name: "resource_attributes", Hint: hintTraceServiceTags},
+	}
+	out := TransformTraceDetailFrame(frame, columns, "nanoseconds")
+	require.NotNil(t, out)
+
+	var tags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[7].At(0).(json.RawMessage), &tags))
 	require.Len(t, tags, 1)
 	assert.Equal(t, "span_attributes.http.method", tags[0]["key"])
 	assert.Equal(t, "GET", tags[0]["value"])
@@ -217,6 +269,25 @@ func TestTransformTraceDetailFrame_AutoDiscoverFlattenedWithoutHints(t *testing.
 	require.NoError(t, json.Unmarshal(out.Fields[8].At(0).(json.RawMessage), &serviceTags))
 	require.Len(t, serviceTags, 1)
 	assert.Equal(t, "resource_attributes.service.version", serviceTags[0]["key"])
+}
+
+func TestTransformTraceDetailFrame_PrefersBuilderHintOverAlias(t *testing.T) {
+	frame := data.NewFrame("Result 1",
+		data.NewField("trace_id", nil, []*string{str("alias-id")}),
+		data.NewField("custom_trace_id", nil, []*string{str("hint-id")}),
+		data.NewField("span_id", nil, []*string{str("s1")}),
+		data.NewField("service_name", nil, []*string{str("api")}),
+		data.NewField("span_name", nil, []*string{str("op")}),
+		data.NewField("timestamp", nil, []time.Time{time.UnixMilli(1000)}),
+		data.NewField("duration_nano", nil, []*float64{f64(1_000_000)}),
+	)
+
+	columns := []BuilderColumn{
+		{Name: "custom_trace_id", Hint: hintTraceID},
+	}
+	out := TransformTraceDetailFrame(frame, columns, "nanoseconds")
+	require.NotNil(t, out)
+	assert.Equal(t, "hint-id", *out.Fields[0].At(0).(*string))
 }
 
 func TestFormatFrames_TraceDetail(t *testing.T) {

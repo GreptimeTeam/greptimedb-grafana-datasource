@@ -76,6 +76,16 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
   }), [builderOptions]);
 
   const onOptionChange = useBuilderOptionChanges<TraceQueryBuilderState>(next => {
+    // LabeledInput for Events Prefix yields a string; normalize to SelectedColumn.
+    const eventsColumn =
+      typeof next.eventsColumnPrefix === 'string'
+        ? (next.eventsColumnPrefix.trim()
+            ? { name: next.eventsColumnPrefix.trim(), hint: ColumnHint.TraceEventsPrefix }
+            : undefined)
+        : next.eventsColumnPrefix?.name?.trim()
+          ? { ...next.eventsColumnPrefix, hint: ColumnHint.TraceEventsPrefix, name: next.eventsColumnPrefix.name.trim() }
+          : undefined;
+
     const nextColumns = [
       next.traceIdColumn,
       next.spanIdColumn,
@@ -86,8 +96,11 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
       next.durationTimeColumn,
       ...(next.tagsColumn ?? []),
       ...(next.serviceTagsColumn ?? []),
-      next.eventsColumnPrefix
-    ].filter(c => c !== undefined) as SelectedColumn[];
+      eventsColumn,
+    ].filter(
+      (c): c is SelectedColumn =>
+        typeof c === 'object' && c !== null && Boolean((c as SelectedColumn).name?.trim())
+    );
 
     // Trace ID waterfall needs every span for that id. Drop Search-only defaults
     // (e.g. parent_span_id IS NULL) when switching into Trace ID mode.
@@ -279,8 +292,18 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
             disabled={builderState.otelEnabled}
             label={labels.columns.eventsPrefix.label}
             tooltip={labels.columns.eventsPrefix.tooltip}
-            value={builderState.eventsColumnPrefix?.name || ''}
-            onChange={onOptionChange('eventsColumnPrefix')}
+            value={
+              typeof builderState.eventsColumnPrefix === 'string'
+                ? builderState.eventsColumnPrefix
+                : builderState.eventsColumnPrefix?.name || ''
+            }
+            onChange={(value) =>
+              onOptionChange('eventsColumnPrefix')(
+                value.trim()
+                  ? { name: value.trim(), hint: ColumnHint.TraceEventsPrefix }
+                  : undefined
+              )
+            }
           />
         </div>
       </Collapse>

@@ -185,13 +185,42 @@ describe('transformDataFrameToTraceDetails', () => {
     }>;
     expect(logs).toHaveLength(2);
     expect(logs[0].fields).toEqual([
-      { key: 'name', value: 'gen_ai.content.prompt' },
+      { key: 'event', value: 'gen_ai.content.prompt' },
       { key: 'content', value: 'What is GreptimeDB?' },
     ]);
-    expect(logs[1].fields[0]).toEqual({ key: 'name', value: 'gen_ai.content.completion' });
+    expect(logs[1].fields[0]).toEqual({ key: 'event', value: 'gen_ai.content.completion' });
   });
 
-  it('keeps greptime_trace_v1 flattened attribute columns', () => {
+  it('skips span_events when Events Prefix hint is not mapped', () => {
+    const frame = createDataFrame({
+      refId: 'Trace ID',
+      fields: [
+        { name: 'trace_id', type: FieldType.string, values: ['t1'] },
+        { name: 'span_id', type: FieldType.string, values: ['s1'] },
+        { name: 'service_name', type: FieldType.string, values: ['svc'] },
+        { name: 'span_name', type: FieldType.string, values: ['op'] },
+        { name: 'timestamp', type: FieldType.time, values: [1000] },
+        { name: 'duration_nano', type: FieldType.number, values: [1_000_000] },
+        {
+          name: 'span_events',
+          type: FieldType.string,
+          values: [JSON.stringify([{ name: 'evt', time: '2026-12-03 07:40:03.610217+0000', attributes: {} }])],
+        },
+      ],
+    });
+
+    const out = transformDataFrameToTraceDetails(frame, {
+      database: 'public',
+      table: 'opentelemetry_traces',
+      queryType: QueryType.Traces,
+      columns: [],
+    });
+
+    const logs = out[0].fields.find((f) => f.name === 'logs')?.values[0];
+    expect(logs).toEqual([]);
+  });
+
+  it('yields empty tags when Tags / Service Tags hints are unset', () => {
     const frame = createDataFrame({
       refId: 'Trace ID',
       fields: [
@@ -213,9 +242,64 @@ describe('transformDataFrameToTraceDetails', () => {
       columns: [],
     });
 
-    const tags = out[0].fields.find((f) => f.name === 'tags')?.values[0];
-    const serviceTags = out[0].fields.find((f) => f.name === 'serviceTags')?.values[0];
-    expect(tags).toEqual([{ key: 'span_attributes.gen_ai.system', value: 'openai' }]);
-    expect(serviceTags).toEqual([{ key: 'resource_attributes.telemetry.sdk.name', value: 'otel' }]);
+    expect(out[0].fields.find((f) => f.name === 'tags')?.values[0]).toEqual([]);
+    expect(out[0].fields.find((f) => f.name === 'serviceTags')?.values[0]).toEqual([]);
+  });
+
+  it('expands flattened children under a configured hint prefix', () => {
+    const frame = createDataFrame({
+      refId: 'Trace ID',
+      fields: [
+        { name: 'trace_id', type: FieldType.string, values: ['t1'] },
+        { name: 'span_id', type: FieldType.string, values: ['s1'] },
+        { name: 'service_name', type: FieldType.string, values: ['api'] },
+        { name: 'span_name', type: FieldType.string, values: ['op'] },
+        { name: 'timestamp', type: FieldType.time, values: [1000] },
+        { name: 'duration_nano', type: FieldType.number, values: [1_000_000] },
+        { name: 'span_attributes.gen_ai.system', type: FieldType.string, values: ['openai'] },
+        { name: 'resource_attributes.telemetry.sdk.name', type: FieldType.string, values: ['otel'] },
+      ],
+    });
+
+    const out = transformDataFrameToTraceDetails(frame, {
+      database: 'public',
+      table: 'opentelemetry_traces',
+      queryType: QueryType.Traces,
+      columns: [
+        { name: 'span_attributes', hint: ColumnHint.TraceTags },
+        { name: 'resource_attributes', hint: ColumnHint.TraceServiceTags },
+      ],
+    });
+
+    expect(out[0].fields.find((f) => f.name === 'tags')?.values[0]).toEqual([
+      { key: 'span_attributes.gen_ai.system', value: 'openai' },
+    ]);
+    expect(out[0].fields.find((f) => f.name === 'serviceTags')?.values[0]).toEqual([
+      { key: 'resource_attributes.telemetry.sdk.name', value: 'otel' },
+    ]);
+  });
+
+  it('prefers builder hint column over default alias for core fields', () => {
+    const frame = createDataFrame({
+      refId: 'Trace ID',
+      fields: [
+        { name: 'trace_id', type: FieldType.string, values: ['alias-id'] },
+        { name: 'custom_trace_id', type: FieldType.string, values: ['hint-id'] },
+        { name: 'span_id', type: FieldType.string, values: ['s1'] },
+        { name: 'service_name', type: FieldType.string, values: ['api'] },
+        { name: 'span_name', type: FieldType.string, values: ['op'] },
+        { name: 'timestamp', type: FieldType.time, values: [1000] },
+        { name: 'duration_nano', type: FieldType.number, values: [1_000_000] },
+      ],
+    });
+
+    const out = transformDataFrameToTraceDetails(frame, {
+      database: 'public',
+      table: 'opentelemetry_traces',
+      queryType: QueryType.Traces,
+      columns: [{ name: 'custom_trace_id', hint: ColumnHint.TraceId }],
+    });
+
+    expect(out[0].fields.find((f) => f.name === 'traceID')?.values[0]).toBe('hint-id');
   });
 });
