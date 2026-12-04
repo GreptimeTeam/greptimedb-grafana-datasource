@@ -35,44 +35,18 @@ jobs:
         env:
           NODE_OPTIONS: '--max_old_space_size=4096'
 
-      - name: Install Playwright Browsers
-        run: yarn playwright install --with-deps
-
-      # - name: Install and run Docker Compose
-      #   uses: hoverkraft-tech/compose-action@v2.2.0
-      #   with:
-      #     compose-file: './docker-compose.yml'
-      - name: Start Docker Compose Services
-        run: docker compose up -d
-      - name: Show Docker Compose Logs
-        run: docker compose logs --timestamps
-        if: always() # Run this even if the previous step fails
-      - name: Wait for Grafana to start
+      - name: Verify plugin dist for Linux Grafana
         run: |
-          TIMEOUT=600 # Timeout in seconds (5 minutes)
-          ELAPSED=0
-          GRAFANA_URL="http://localhost:3000"
+          test -f dist/module.js
+          test -f dist/plugin.json
+          test -f dist/gpx_greptimedb_linux_amd64
+          ls -la dist/gpx_greptimedb_*
 
-          while true; do
-            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" "$GRAFANA_URL" || true)
-            HTTP_CODE="${RESPONSE:-0}" # Default to 0 if curl fails
+      - name: Install Playwright Browsers
+        run: yarn playwright install --with-deps chromium
 
-            echo "Checking Grafana at $GRAFANA_URL. HTTP Status Code: $HTTP_CODE"
-
-            if [ "$HTTP_CODE" -eq "200" ]; then
-              echo "Grafana is accessible (HTTP 200)"
-              break
-            fi
-
-            if [ "$ELAPSED" -ge "$TIMEOUT" ]; then
-              echo "Timeout waiting for Grafana to become accessible"
-              exit 1
-            fi
-
-            echo "Grafana is not yet accessible, waiting..."
-            sleep 5
-            ELAPSED=$((ELAPSED + 5))
-          done
+      - name: Start Docker Compose Services
+        run: docker compose up -d --build
 
       - name: Wait for GreptimeDB to start
         run: |
@@ -92,6 +66,8 @@ jobs:
 
             if [ "$ELAPSED" -ge "$TIMEOUT" ]; then
               echo "Timeout waiting for GreptimeDB to become reachable"
+              docker compose ps
+              docker compose logs --no-color greptimedb | tail -n 200
               exit 1
             fi
 
@@ -99,12 +75,97 @@ jobs:
             ELAPSED=$((ELAPSED + 5))
           done
 
+      - name: Wait for Grafana to start
+        run: |
+          TIMEOUT=600
+          ELAPSED=0
+          # /api/health returns 200 when Grafana is ready; / may 302 to login.
+          GRAFANA_URL="http://localhost:3000/api/health"
+
+          while true; do
+            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" "$GRAFANA_URL" || true)
+            HTTP_CODE="${RESPONSE:-0}"
+
+            echo "Checking Grafana at $GRAFANA_URL. HTTP Status Code: $HTTP_CODE"
+
+            if [ "$HTTP_CODE" -eq "200" ]; then
+              echo "Grafana is accessible (HTTP 200)"
+              break
+            fi
+
+            if [ "$ELAPSED" -ge "$TIMEOUT" ]; then
+              echo "Timeout waiting for Grafana to become accessible"
+              docker compose ps
+              docker compose logs --no-color grafana | tail -n 200
+              exit 1
+            fi
+
+            echo "Grafana is not yet accessible, waiting..."
+            sleep 5
+            ELAPSED=$((ELAPSED + 5))
+          done
+
+      - name: Seed GreptimeDB e2e fixtures
+        run: bash scripts/seed-e2e.sh
+
+      - name: Verify seed data and provisioned datasource
+        run: |
+          set -euo pipefail
+          echo "Checking seed tables..."
+          for table in e2e_metrics e2e_logs e2e_traces; do
+            RESP=$(curl -sS -X POST 'http://localhost:4000/v1/sql' --data-urlencode "sql=SELECT count(*) AS c FROM ${table}")
+            echo "$table => $RESP"
+            echo "$RESP" | grep -q '"error"' && exit 1
+          done
+
+          echo "Checking provisioned datasource settings..."
+          DS=$(curl -sS -u admin:admin 'http://localhost:3000/api/datasources/uid/dfsr7wolp7awwf')
+          echo "$DS" | tee /tmp/ds.json
+          echo "$DS" | grep -q 'greptimedb:4000'
+          echo "$DS" | grep -q 'e2e_logs'
+          echo "$DS" | grep -q 'e2e_traces'
+
+          echo "Running a probe query through Grafana..."
+          QUERY=$(curl -sS -u admin:admin -H 'Content-Type: application/json' \
+            -d '{"queries":[{"refId":"A","datasource":{"type":"info8fcc-greptimedb-datasource","uid":"dfsr7wolp7awwf"},"rawSql":"SELECT host, cpu FROM e2e_metrics LIMIT 3","format":1,"editorType":"sql","pluginVersion":"3.0.5"}],"from":"now-1h","to":"now"}' \
+            'http://localhost:3000/api/ds/query')
+          echo "$QUERY" | tee /tmp/probe.json
+          echo "$QUERY" | grep -q '"status":200'
+
       - name: Run Playwright tests
         run: yarn playwright test
+        env:
+          CI: true
+          GRAFANA_URL: http://localhost:3000
+
+      - name: Show Docker Compose status and logs
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --no-color --timestamps | tail -n 400
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-report
+          path: artifacts/e2e/report.html
+          if-no-files-found: ignore
+          retention-days: 30
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: playwright-report
           path: playwright-report/
-          retention-days: 30
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: playwright-test-results
+          path: |
+            test-results/
+            artifacts/e2e/
+          if-no-files-found: ignore
+          retention-days: 14
