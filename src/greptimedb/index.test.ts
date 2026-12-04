@@ -145,6 +145,52 @@ describe('transformDataFrameToTraceDetails', () => {
     expect(serviceTags).toEqual([{ key: 'service.name', value: 'genai-demo' }]);
   });
 
+  it('unpacks span_events into Grafana Trace logs', () => {
+    const events = [
+      {
+        name: 'gen_ai.content.prompt',
+        time: '2026-12-03 07:40:03.610217+0000',
+        attributes: { content: 'What is GreptimeDB?' },
+      },
+      {
+        name: 'gen_ai.content.completion',
+        time: '2026-12-03 07:40:03.610226+0000',
+        attributes: { content: 'GreptimeDB is a unified observability database.' },
+      },
+    ];
+    const frame = createDataFrame({
+      refId: 'Trace ID',
+      fields: [
+        { name: 'trace_id', type: FieldType.string, values: ['4445f88bbfbc0a75ffe4c51fae07c493'] },
+        { name: 'span_id', type: FieldType.string, values: ['16a1fab963176f5c'] },
+        { name: 'parent_span_id', type: FieldType.string, values: ['e1b8bc878c95d080'] },
+        { name: 'service_name', type: FieldType.string, values: ['genai-demo'] },
+        { name: 'span_name', type: FieldType.string, values: ['openai.chat.completions'] },
+        { name: 'timestamp', type: FieldType.time, values: [1000] },
+        { name: 'duration_nano', type: FieldType.number, values: [1_000_000] },
+        { name: 'span_events', type: FieldType.string, values: [JSON.stringify(events)] },
+      ],
+    });
+
+    const out = transformDataFrameToTraceDetails(frame, {
+      database: 'public',
+      table: 'opentelemetry_traces',
+      queryType: QueryType.Traces,
+      columns: [{ name: 'span_events', hint: ColumnHint.TraceEventsPrefix }],
+    });
+
+    const logs = out[0].fields.find((f) => f.name === 'logs')?.values[0] as Array<{
+      timestamp: number;
+      fields: Array<{ key: string; value: any }>;
+    }>;
+    expect(logs).toHaveLength(2);
+    expect(logs[0].fields).toEqual([
+      { key: 'name', value: 'gen_ai.content.prompt' },
+      { key: 'content', value: 'What is GreptimeDB?' },
+    ]);
+    expect(logs[1].fields[0]).toEqual({ key: 'name', value: 'gen_ai.content.completion' });
+  });
+
   it('keeps greptime_trace_v1 flattened attribute columns', () => {
     const frame = createDataFrame({
       refId: 'Trace ID',

@@ -667,6 +667,8 @@ export class Datasource
       return otelConfig.traceColumnMap;
     }
 
+    const otelDefaults = otel.getLatestVersion().traceColumnMap;
+
     traceConfig.traceIdColumn && result.set(ColumnHint.TraceId, traceConfig.traceIdColumn);
     traceConfig.spanIdColumn && result.set(ColumnHint.TraceSpanId, traceConfig.spanIdColumn);
     traceConfig.operationNameColumn && result.set(ColumnHint.TraceOperationName, traceConfig.operationNameColumn);
@@ -674,9 +676,11 @@ export class Datasource
     traceConfig.serviceNameColumn && result.set(ColumnHint.TraceServiceName, traceConfig.serviceNameColumn);
     traceConfig.durationColumn && result.set(ColumnHint.TraceDurationTime, traceConfig.durationColumn);
     traceConfig.startTimeColumn && result.set(ColumnHint.Time, traceConfig.startTimeColumn);
-    traceConfig.tagsColumn && result.set(ColumnHint.TraceTags, traceConfig.tagsColumn);
-    traceConfig.serviceTagsColumn && result.set(ColumnHint.TraceServiceTags, traceConfig.serviceTagsColumn);
-    traceConfig.eventsColumnPrefix && result.set(ColumnHint.TraceEventsPrefix, traceConfig.eventsColumnPrefix);
+    // Fall back to OTel convention names so attribute columns map even when older
+    // datasource configs never set tags/serviceTags/events.
+    result.set(ColumnHint.TraceTags, traceConfig.tagsColumn || otelDefaults.get(ColumnHint.TraceTags)!);
+    result.set(ColumnHint.TraceServiceTags, traceConfig.serviceTagsColumn || otelDefaults.get(ColumnHint.TraceServiceTags)!);
+    result.set(ColumnHint.TraceEventsPrefix, traceConfig.eventsColumnPrefix || otelDefaults.get(ColumnHint.TraceEventsPrefix)!);
 
     return result;
   }

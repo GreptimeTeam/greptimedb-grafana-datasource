@@ -40,5 +40,8 @@ datasources:
         spanIdColumn: "span_id"
         startTimeColumn: "timestamp"
         traceIdColumn: "trace_id"
+        tagsColumn: "span_attributes"
+        serviceTagsColumn: "resource_attributes"
+        eventsColumnPrefix: "span_events"
     secureJsonData:
       # password: ""

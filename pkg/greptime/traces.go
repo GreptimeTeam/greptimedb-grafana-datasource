@@ -23,6 +23,7 @@ const (
 	hintTraceTags         = "trace_tags"
 	hintTraceServiceTags  = "trace_service_tags"
 	hintTraceStatusCode   = "trace_status_code"
+	hintTraceEventsPrefix = "trace_events_prefix"
 )
 
 // TransformTraceDetailFrames reshapes long SQL frames into Grafana Trace panel frames.
@@ -31,6 +32,7 @@ const (
 //   - folds flattened v1 attribute columns (span_attributes.*) into tags / serviceTags
 //   - unpacks greptime_trace_v2 JSON2 columns (span_attributes / resource_attributes /
 //     scope_attributes) into individual tags with OTel attribute keys
+//   - unpacks span_events into Grafana Trace panel "logs"
 func TransformTraceDetailFrames(frames []*data.Frame, columns []BuilderColumn, durationUnit string) []*data.Frame {
 	out := make([]*data.Frame, 0, len(frames))
 	for _, frame := range frames {
@@ -112,6 +114,9 @@ func TransformTraceDetailFrame(frame *data.Frame, columns []BuilderColumn, durat
 	statusCodes := make([]*float64, rowCount)
 	tagsJSON := make([]json.RawMessage, rowCount)
 	serviceTagsJSON := make([]json.RawMessage, rowCount)
+	logsJSON := make([]json.RawMessage, rowCount)
+
+	eventsField := findTraceField(fieldByName, columns, hintTraceEventsPrefix, "span_events")
 
 	durationIsAlreadyMs := durationField != nil && strings.EqualFold(durationField.Name, "duration")
 	durationIsMsAlias := durationField != nil && strings.EqualFold(durationField.Name, "dur_ms")
@@ -153,6 +158,8 @@ func TransformTraceDetailFrame(frame *data.Frame, columns []BuilderColumn, durat
 		} else {
 			serviceTagsJSON[row] = marshalKeyValues(collectAttributeKeyValues(fieldByName, serviceTagNames, row, "resource_attributes"))
 		}
+
+		logsJSON[row] = parseSpanEventsLogs(valueAt(eventsField, row))
 	}
 
 	fields := []*data.Field{
@@ -179,7 +186,9 @@ func TransformTraceDetailFrame(frame *data.Frame, columns []BuilderColumn, durat
 	tagsField.SetConfig(&data.FieldConfig{})
 	serviceTagsField := data.NewField("serviceTags", nil, serviceTagsJSON)
 	serviceTagsField.SetConfig(&data.FieldConfig{})
-	fields = append(fields, tagsField, serviceTagsField)
+	logsField := data.NewField("logs", nil, logsJSON)
+	logsField.SetConfig(&data.FieldConfig{})
+	fields = append(fields, tagsField, serviceTagsField, logsField)
 
 	out := data.NewFrame("Trace Details", fields...)
 	out.RefID = frame.RefID
@@ -331,6 +340,125 @@ func marshalKeyValues(kvs []map[string]any) json.RawMessage {
 		return json.RawMessage("[]")
 	}
 	return raw
+}
+
+// parseSpanEventsLogs converts greptime_trace_v2 span_events JSON into Grafana
+// Trace panel logs: [{ timestamp: ms, fields: [{ key, value }, ...] }, ...]
+func parseSpanEventsLogs(value any) json.RawMessage {
+	events := asJSONArray(value)
+	if len(events) == 0 {
+		return json.RawMessage("[]")
+	}
+
+	logs := make([]map[string]any, 0, len(events))
+	for _, rawEvent := range events {
+		event, ok := rawEvent.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		fields := make([]map[string]any, 0)
+		name, _ := event["name"].(string)
+		// Grafana TraceView AccordianLogs prefers a top-level log.name for the
+		// summary label; also keep "event" in fields (Jaeger-style).
+		if name != "" {
+			fields = append(fields, map[string]any{"key": "event", "value": name})
+		}
+		if attrs, ok := asJSONObject(event["attributes"]); ok {
+			keys := make([]string, 0, len(attrs))
+			for k := range attrs {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				fields = append(fields, map[string]any{"key": k, "value": normalizeTagValue(attrs[k])})
+			}
+		}
+
+		logEntry := map[string]any{
+			"timestamp": spanEventTimestampMs(event["time"]),
+			"fields":    fields,
+		}
+		if name != "" {
+			logEntry["name"] = name
+		}
+		logs = append(logs, logEntry)
+	}
+
+	return marshalKeyValues(logs)
+}
+
+func asJSONArray(v any) []any {
+	if v == nil {
+		return nil
+	}
+	switch t := v.(type) {
+	case []any:
+		return t
+	case json.RawMessage:
+		return parseJSONArray([]byte(t))
+	case []byte:
+		return parseJSONArray(t)
+	case string:
+		if strings.TrimSpace(t) == "" || t == "[]" {
+			return nil
+		}
+		return parseJSONArray([]byte(t))
+	default:
+		raw, err := json.Marshal(t)
+		if err != nil {
+			return nil
+		}
+		return parseJSONArray(raw)
+	}
+}
+
+func parseJSONArray(raw []byte) []any {
+	var arr []any
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return nil
+	}
+	return arr
+}
+
+func spanEventTimestampMs(v any) int64 {
+	if v == nil {
+		return 0
+	}
+	switch t := v.(type) {
+	case float64:
+		// Heuristic: values that look like seconds vs ms vs ns.
+		if t > 1e14 {
+			return int64(t / 1e6)
+		}
+		if t > 1e11 {
+			return int64(t)
+		}
+		return int64(t * 1000)
+	case string:
+		s := strings.TrimSpace(t)
+		if s == "" {
+			return 0
+		}
+		layouts := []string{
+			"2006-01-02 15:04:05.999999-0700",
+			"2006-01-02 15:04:05.999999Z07:00",
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02 15:04:05.999999",
+			"2006-01-02 15:04:05",
+		}
+		for _, layout := range layouts {
+			if parsed, err := time.Parse(layout, s); err == nil {
+				return parsed.UnixMilli()
+			}
+		}
+		return 0
+	case time.Time:
+		return t.UnixMilli()
+	default:
+		return 0
+	}
 }
 
 func rawJSONAt(field *data.Field, row int) json.RawMessage {
