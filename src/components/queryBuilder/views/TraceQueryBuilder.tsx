@@ -89,11 +89,18 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
       next.eventsColumnPrefix
     ].filter(c => c !== undefined) as SelectedColumn[];
 
+    // Trace ID waterfall needs every span for that id. Drop Search-only defaults
+    // (e.g. parent_span_id IS NULL) when switching into Trace ID mode.
+    const enteringTraceIdMode = next.isTraceIdMode && !builderState.isTraceIdMode;
+    const nextFilters = enteringTraceIdMode
+      ? (next.filters || []).filter((f) => f.hint === ColumnHint.Time)
+      : next.filters;
+
     builderOptionsDispatch(setOptions({
       columns: nextColumns,
       orderBy: next.orderBy,
       limit: next.limit,
-      filters: next.filters,
+      filters: nextFilters,
       meta: {
         isTraceIdMode: next.isTraceIdMode,
         traceDurationUnit: next.durationUnit,

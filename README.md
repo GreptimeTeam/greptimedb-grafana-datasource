@@ -383,6 +383,22 @@ Yarn 1.x is required for this project. Execute these commands in code root folde
    docker compose up
    ```
 
+5. Seed e2e fixtures and run Playwright smoke tests
+
+   ```bash
+   bash scripts/seed-e2e.sh
+   yarn e2e
+   ```
+
+   Self-contained report (screenshots embedded as base64 — open from disk, no web server):
+
+   ```bash
+   yarn e2e:report
+   # or: open artifacts/e2e/report.html
+   ```
+
+   Named PNGs are also written under `test-results/screenshots/` (`sql-*.png`, `builder-*.png`).
+
 ## License
 
 GreptimeDB uses the [Apache License

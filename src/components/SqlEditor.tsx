@@ -108,6 +108,7 @@ export const SqlEditor = (props: SqlEditorProps) => {
           aria-label="SQL Editor"
           language="sql"
           value={query.rawSql}
+          onChange={(sql) => saveChanges({ rawSql: sql })}
           onSave={(sql) => saveChanges({ rawSql: sql })}
           showMiniMap={false}
           showLineNumbers={true}
