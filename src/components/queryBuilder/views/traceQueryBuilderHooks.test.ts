@@ -1,7 +1,7 @@
 import { renderHook } from '@testing-library/react';
-import { useTraceDefaultsOnMount, useOtelColumns, useDefaultColumns, useDefaultFilters } from './traceQueryBuilderHooks';
+import { useTraceDefaultsOnMount, useOtelColumns, useDefaultColumns, useAttributeColumnBackfill, useDefaultFilters } from './traceQueryBuilderHooks';
 import { mockDatasource } from '__mocks__/datasource';
-import { ColumnHint, FilterOperator, QueryBuilderOptions, SelectedColumn, TimeUnit } from 'types/queryBuilder';
+import { ColumnHint, FilterOperator, QueryBuilderOptions, SelectedColumn, TableColumn, TimeUnit } from 'types/queryBuilder';
 import { setOptions } from 'hooks/useBuilderOptionsState';
 import otel from 'otel';
 
@@ -170,6 +170,79 @@ describe('useDefaultColumns', () => {
         })
       )
     );
+  });
+});
+
+describe('useAttributeColumnBackfill', () => {
+  const tableColumns: readonly TableColumn[] = [
+    { name: 'timestamp', type: 'TimestampNanosecond', picklistValues: [] },
+    { name: 'trace_id', type: 'String', picklistValues: [] },
+    { name: 'span_attributes', type: 'Json2', picklistValues: [] },
+    { name: 'resource_attributes', type: 'Json2', picklistValues: [] },
+    { name: 'span_events', type: 'Json2', picklistValues: [] },
+  ];
+
+  it('backfills missing attribute columns from table schema', () => {
+    const builderOptionsDispatch = jest.fn();
+    const currentColumns: SelectedColumn[] = [
+      { name: 'timestamp', hint: ColumnHint.Time },
+      { name: 'trace_id', hint: ColumnHint.TraceId },
+    ];
+
+    renderHook(() =>
+      useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', false, currentColumns, builderOptionsDispatch)
+    );
+
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(1);
+    const action = builderOptionsDispatch.mock.calls[0][0];
+    const columns: SelectedColumn[] = action.payload.columns;
+    expect(columns).toEqual(
+      expect.arrayContaining([
+        { name: 'timestamp', hint: ColumnHint.Time },
+        { name: 'trace_id', hint: ColumnHint.TraceId },
+        { name: 'span_attributes', hint: ColumnHint.TraceTags },
+        { name: 'resource_attributes', hint: ColumnHint.TraceServiceTags },
+        { name: 'span_events', hint: ColumnHint.TraceEventsPrefix },
+      ])
+    );
+  });
+
+  it('does nothing when attribute columns are already mapped', () => {
+    const builderOptionsDispatch = jest.fn();
+    const currentColumns: SelectedColumn[] = [
+      { name: 'span_attributes', hint: ColumnHint.TraceTags },
+      { name: 'resource_attributes', hint: ColumnHint.TraceServiceTags },
+      { name: 'span_events', hint: ColumnHint.TraceEventsPrefix },
+    ];
+
+    renderHook(() =>
+      useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', false, currentColumns, builderOptionsDispatch)
+    );
+
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
+  });
+
+  it('skips when OTel is enabled', () => {
+    const builderOptionsDispatch = jest.fn();
+    renderHook(() =>
+      useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', true, [], builderOptionsDispatch)
+    );
+
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
+  });
+
+  it('skips when attribute columns are absent from the table', () => {
+    const builderOptionsDispatch = jest.fn();
+    const noAttrColumns: readonly TableColumn[] = [
+      { name: 'timestamp', type: 'TimestampNanosecond', picklistValues: [] },
+      { name: 'trace_id', type: 'String', picklistValues: [] },
+    ];
+
+    renderHook(() =>
+      useAttributeColumnBackfill(noAttrColumns, 'e2e_traces', false, [{ name: 'trace_id', hint: ColumnHint.TraceId }], builderOptionsDispatch)
+    );
+
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
   });
 });
 

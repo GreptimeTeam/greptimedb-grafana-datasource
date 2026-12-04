@@ -1,8 +1,16 @@
 import React, { useEffect, useRef } from 'react';
 import { Datasource } from 'data/GreptimeDatasource';
 import otel from 'otel';
-import { ColumnHint, DateFilterWithoutValue, Filter, FilterOperator, NullFilter, NumberFilter, OrderBy, OrderByDirection, QueryBuilderOptions, SelectedColumn, StringFilter } from 'types/queryBuilder';
+import { ColumnHint, DateFilterWithoutValue, Filter, FilterOperator, NullFilter, NumberFilter, OrderBy, OrderByDirection, QueryBuilderOptions, SelectedColumn, StringFilter, TableColumn } from 'types/queryBuilder';
 import { BuilderOptionsReducerAction, setOptions } from 'hooks/useBuilderOptionsState';
+
+/** Hints that are often missing from older datasource defaults but exist on OTel tables. */
+const ATTRIBUTE_COLUMN_HINTS: ColumnHint[] = [
+  ColumnHint.TraceTags,
+  ColumnHint.TraceServiceTags,
+  ColumnHint.TraceEventsPrefix,
+  ColumnHint.TraceStatusCode,
+];
 
 /**
  * Loads the default configuration for new queries. (Only runs on new queries)
@@ -125,6 +133,66 @@ export const useDefaultColumns = (
       }
     }));
   }, [datasource, table, otelEnabled, builderOptionsDispatch]);
+};
+
+/**
+ * After table schema loads, fill any missing attribute-column hints
+ * (tags / service tags / events / status) when the physical OTel column names
+ * are present. Covers older datasource configs that never set these fields,
+ * and first-load defaults that only mapped the core columns.
+ */
+export const useAttributeColumnBackfill = (
+  allColumns: readonly TableColumn[],
+  table: string,
+  otelEnabled: boolean,
+  currentColumns: SelectedColumn[] | undefined,
+  builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>
+) => {
+  const lastKey = useRef<string>('');
+
+  useEffect(() => {
+    if (otelEnabled || !table || allColumns.length === 0) {
+      return;
+    }
+
+    const existingHints = new Set(
+      (currentColumns || []).map(c => c.hint).filter((h): h is ColumnHint => Boolean(h))
+    );
+    const missingHints = ATTRIBUTE_COLUMN_HINTS.filter(h => !existingHints.has(h));
+    if (missingHints.length === 0) {
+      return;
+    }
+
+    const key = `${table}:${missingHints.join(',')}:${allColumns.map(c => c.name).join(',')}`;
+    if (key === lastKey.current) {
+      return;
+    }
+
+    const available = new Map(allColumns.map(c => [c.name.toLowerCase(), c.name]));
+    const otelMap = otel.getLatestVersion().traceColumnMap;
+    const additions: SelectedColumn[] = [];
+
+    for (const hint of missingHints) {
+      const otelName = otelMap.get(hint);
+      if (!otelName) {
+        continue;
+      }
+      const physicalName = available.get(otelName.toLowerCase());
+      if (!physicalName) {
+        continue;
+      }
+      additions.push({ name: physicalName, hint });
+    }
+
+    lastKey.current = key;
+    if (additions.length === 0) {
+      return;
+    }
+
+    builderOptionsDispatch(setOptions({
+      columns: [...(currentColumns || []), ...additions],
+    }));
+  }, [allColumns, table, otelEnabled, currentColumns, builderOptionsDispatch]);
 };
 
 // Apply default filters on table change

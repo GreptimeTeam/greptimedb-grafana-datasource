@@ -8,7 +8,7 @@ import {
 
 import { GreptimeDataTypes, GreptimeResponse } from './types';
 import { unpackJsonObjectEntries } from 'data/jsonColumns';
-import { getColumnsByHint, logColumnHintsToAlias } from 'data/sqlGenerator';
+import { getColumnByHint, getColumnsByHint, logColumnHintsToAlias } from 'data/sqlGenerator';
 import { ColumnHint, QueryBuilderOptions } from 'types/queryBuilder';
 import { GreptimeQuery } from 'types/sql';
 
@@ -424,7 +424,9 @@ export function transformDataFrameToTraceDetails(frame: DataFrame, builderOption
       'resource_attributes.'
     );
 
-    const events = parseSpanEvents(valuesByName.get('span_events'));
+    const eventsColumn =
+      getColumnByHint(builderOptions, ColumnHint.TraceEventsPrefix)?.name || 'span_events';
+    const events = parseSpanEvents(valuesByName.get(eventsColumn) ?? valuesByName.get('span_events'));
     const logs = events && events.length > 0 ? transformGreptimeDBEvents(events) : [];
 
     spans.push({
@@ -454,6 +456,7 @@ export function transformDataFrameToTraceDetails(frame: DataFrame, builderOption
       { name: 'duration', type: FieldType.number, values: spans.map((s) => s.duration), config: { unit: 'ms' } },
       { name: 'tags', type: FieldType.other, values: spans.map((s) => s.tags) },
       { name: 'serviceTags', type: FieldType.other, values: spans.map((s) => s.serviceTags) },
+      { name: 'logs', type: FieldType.other, values: spans.map((s) => s.logs) },
     ],
     meta: {
       preferredVisualisationType: 'trace',
@@ -510,7 +513,9 @@ export function transformGreptimeDBTraceDetails(response: GreptimeResponse, buil
       'resource_attributes.'
     );
 
-    const events = parseSpanEvents(valuesByName.get('span_events'));
+    const eventsColumn =
+      getColumnByHint(builderOptions, ColumnHint.TraceEventsPrefix)?.name || 'span_events';
+    const events = parseSpanEvents(valuesByName.get(eventsColumn) ?? valuesByName.get('span_events'));
     const logs = events && events.length > 0 ? transformGreptimeDBEvents(events) : [];
 
     return {
@@ -534,16 +539,10 @@ export function transformGreptimeDBTraceDetails(response: GreptimeResponse, buil
     { name: 'operationName', type: FieldType.string, values: spans.map(s => s.operationName) },
     { name: 'serviceName', type: FieldType.string, values: spans.map(s => s.serviceName) },
     { name: 'startTime', type: FieldType.time, values: spans.map(s => s.startTime) },
-    //   { name: 'duration', type: FieldType.number, values: [
-    //     50,
-    //     100
-    // ],
-    // "config": { "unit": "ms" }, },
     { name: 'duration', type: FieldType.number, values: spans.map(s => s.duration), "config": { "unit": "ms" }, },
     { name: 'tags', type: FieldType.other, values: spans.map(s => s.tags) },
     { name: 'serviceTags', type: FieldType.other, values: spans.map(s => s.serviceTags) },
-    // { name: 'logs', type: FieldType.other, values: spans.map(s => s.logs) },
-    // Add fields for other relevant span properties
+    { name: 'logs', type: FieldType.other, values: spans.map(s => s.logs) },
   ];
 
   const frame = createDataFrame({
@@ -558,14 +557,28 @@ export function transformGreptimeDBTraceDetails(response: GreptimeResponse, buil
   return [frame];
 }
 
-function transformGreptimeDBEvents(events: any[]): Array<{ timestamp: number; fields: Record<string, any> }> {
+function transformGreptimeDBEvents(
+  events: any[]
+): Array<{ timestamp: number; fields: Array<{ key: string; value: any }> }> {
   if (!Array.isArray(events)) {
     return [];
   }
-  return events.map(event => ({
-    timestamp: new Date(event.time).getTime(), // Assuming 'time' field in your events
-    fields: event.attributes || {},
-  }));
+  return events.map((event) => {
+    const fields: Array<{ key: string; value: any }> = [];
+    if (event?.name) {
+      fields.push({ key: 'name', value: event.name });
+    }
+    const attrs = event?.attributes;
+    if (attrs && typeof attrs === 'object' && !Array.isArray(attrs)) {
+      for (const key of Object.keys(attrs).sort()) {
+        fields.push({ key, value: attrs[key] });
+      }
+    }
+    return {
+      timestamp: new Date(event.time).getTime(),
+      fields,
+    };
+  });
 }
 
 
