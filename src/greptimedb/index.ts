@@ -330,33 +330,42 @@ function unpackJSONObjectTags(value: unknown): TraceTagKV[] {
 }
 
 /**
- * Build tags from Query Builder–mapped columns only.
- * JSON/JSON2 hinted columns are unpacked; children matching "hint.*" are included.
+ * Build tags from Query Builder–mapped columns.
+ * With builder columns, only hint names and their "hint.*" children are used
+ * (clearing a field hides it). With no builder columns (raw SQL `SELECT *`),
+ * pass `autoDiscoverRoot` to rediscover `<root>` / `<root>.*` from the frame.
  */
-function collectAttributeTags(valuesByName: Map<string, any>, hintedNames: string[]): TraceTagKV[] {
-  if (!hintedNames.length) {
+function collectAttributeTags(
+  valuesByName: Map<string, any>,
+  hintedNames: string[],
+  autoDiscoverRoot?: string
+): TraceTagKV[] {
+  const roots = hintedNames.length > 0 ? hintedNames : autoDiscoverRoot ? [autoDiscoverRoot] : [];
+  if (!roots.length) {
     return [];
   }
 
   const names: string[] = [];
   const seen = new Set<string>();
-  for (const name of hintedNames) {
+  const addName = (name: string) => {
     const lower = name.toLowerCase();
     if (seen.has(lower)) {
-      continue;
+      return;
     }
     seen.add(lower);
     names.push(name);
-  }
+  };
+
+  hintedNames.forEach(addName);
   for (const name of valuesByName.keys()) {
     const lower = name.toLowerCase();
     if (seen.has(lower)) {
       continue;
     }
-    for (const hintName of hintedNames) {
-      if (lower.startsWith(`${hintName.toLowerCase()}.`)) {
-        seen.add(lower);
-        names.push(name);
+    for (const root of roots) {
+      const lowerRoot = root.toLowerCase();
+      if (lower === lowerRoot || lower.startsWith(`${lowerRoot}.`)) {
+        addName(name);
         break;
       }
     }
@@ -407,14 +416,26 @@ function buildTraceSpanFromValues(
   tagColumnNames: string[],
   serviceTagColumnNames: string[]
 ): GrafanaTraceSpan {
+  // Raw SQL (no builder column mapping): fall back to OTel column discovery.
+  const rawSqlMode = !builderOptions.columns?.length;
   const tags = [
-    ...collectAttributeTags(valuesByName, tagColumnNames),
-    ...(tagColumnNames.length > 0 ? unpackJSONObjectTags(valuesByName.get('scope_attributes')) : []),
+    ...collectAttributeTags(valuesByName, tagColumnNames, rawSqlMode ? 'span_attributes' : undefined),
+    ...(tagColumnNames.length > 0 || rawSqlMode
+      ? unpackJSONObjectTags(valuesByName.get('scope_attributes'))
+      : []),
   ];
-  const serviceTags = collectAttributeTags(valuesByName, serviceTagColumnNames);
+  const serviceTags = collectAttributeTags(
+    valuesByName,
+    serviceTagColumnNames,
+    rawSqlMode ? 'resource_attributes' : undefined
+  );
 
   const eventsColumn = getColumnByHint(builderOptions, ColumnHint.TraceEventsPrefix)?.name;
-  const events = eventsColumn ? parseSpanEvents(valuesByName.get(eventsColumn)) : null;
+  const events = eventsColumn
+    ? parseSpanEvents(valuesByName.get(eventsColumn))
+    : rawSqlMode
+      ? parseSpanEvents(valuesByName.get('span_events'))
+      : null;
   const logs = events && events.length > 0 ? transformGreptimeDBEvents(events) : [];
 
   const timestamp = valueByHintOrAlias(valuesByName, builderOptions, ColumnHint.Time, 'timestamp', 'startTime', 'ts_ms');

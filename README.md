@@ -275,19 +275,26 @@ waterfall always contains every span of that trace.
 
 ![Traces](https://raw.githubusercontent.com/GreptimeTeam/greptimedb-grafana-datasource/refs/heads/main/screenshots/traceconfig.png)
 
-#### Attribute Auto-Discovery
+#### Attribute Mapping
 
 When the Trace ID query uses `SELECT *`, the plugin maps attributes into the
-waterfall view for both GreptimeDB trace models:
+waterfall view from the **Query Builder column hints** (Tags / Service Tags /
+Events Prefix), not by guessing from arbitrary result columns:
 
-- **greptime_trace_v1** — discovers flattened columns starting with
-  `span_attributes.` / `resource_attributes.`
-- **greptime_trace_v2** — unpacks the JSON2 columns `span_attributes`,
-  `resource_attributes`, and `scope_attributes` into individual tags (OTel
-  keys such as `gen_ai.request.model` / `service.name`)
+- **greptime_trace_v1** — hint names that are prefixes (e.g.
+  `span_attributes`) also pull in flattened children
+  `span_attributes.*` / `resource_attributes.*`
+- **greptime_trace_v2** — the hinted JSON2 columns `span_attributes`,
+  `resource_attributes`, and `scope_attributes` are unpacked into individual
+  tags (OTel keys such as `gen_ai.request.model` / `service.name`)
 
-No need to manually enumerate every attribute column. Detection is automatic
-from the query result shape; there is no v1/v2 toggle in the UI.
+For OTel tables the column map is applied automatically for a new query, when
+the table changes, or when OTel is turned on. For custom tables, configure the
+Tags / Service Tags / Events Prefix fields; a new query also backfills them from
+the table schema. Existing queries keep their saved mapping unchanged, so
+clearing a field stays cleared across reloads. Raw SQL queries (`SELECT *`, no
+builder columns) fall back to discovering `span_attributes*` /
+`resource_attributes*` / `span_events` from the result fields.
 
 Root spans are selected with `parent_span_id IS NULL OR parent_span_id = ''`,
 because GreptimeDB trace tables define that column as `STRING NULL` and writers

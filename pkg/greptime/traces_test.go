@@ -204,8 +204,9 @@ func TestTransformTraceDetailFrame_SkipsEventsWithoutHint(t *testing.T) {
 		data.NewField("span_events", nil, []*string{str(events)}),
 	)
 
-	// No TraceEventsPrefix hint — Events Prefix cleared in Query Builder.
-	out := TransformTraceDetailFrame(frame, nil, "nanoseconds")
+	// Builder columns exist but Events Prefix was cleared: skip span_events.
+	columns := []BuilderColumn{{Name: "trace_id", Hint: hintTraceID}}
+	out := TransformTraceDetailFrame(frame, columns, "nanoseconds")
 	require.NotNil(t, out)
 
 	logsField, idx := out.FieldByName("logs")
@@ -228,7 +229,9 @@ func TestTransformTraceDetailFrame_NoAttributeHintsYieldsEmptyTags(t *testing.T)
 		data.NewField("resource_attributes.service.version", nil, []*string{str("1")}),
 	)
 
-	out := TransformTraceDetailFrame(frame, nil, "nanoseconds")
+	// Builder columns mapped but no attribute hints: clearing keeps them empty.
+	columns := []BuilderColumn{{Name: "trace_id", Hint: hintTraceID}}
+	out := TransformTraceDetailFrame(frame, columns, "nanoseconds")
 	require.NotNil(t, out)
 
 	var tags []map[string]any
@@ -238,6 +241,41 @@ func TestTransformTraceDetailFrame_NoAttributeHintsYieldsEmptyTags(t *testing.T)
 	var serviceTags []map[string]any
 	require.NoError(t, json.Unmarshal(out.Fields[8].At(0).(json.RawMessage), &serviceTags))
 	assert.Empty(t, serviceTags)
+}
+
+func TestTransformTraceDetailFrame_AutoDiscoversWithoutBuilderColumns(t *testing.T) {
+	events := `[{"attributes":{"content":"x"},"name":"evt","time":"2026-12-03 07:40:03.610217+0000"}]`
+	frame := data.NewFrame("Result 1",
+		data.NewField("trace_id", nil, []*string{str("t1")}),
+		data.NewField("span_id", nil, []*string{str("s1")}),
+		data.NewField("service_name", nil, []*string{str("api")}),
+		data.NewField("span_name", nil, []*string{str("op")}),
+		data.NewField("timestamp", nil, []time.Time{time.UnixMilli(1000)}),
+		data.NewField("duration_nano", nil, []*float64{f64(1_000_000)}),
+		data.NewField("span_attributes", nil, []*string{str(`{"gen_ai.system":"openai"}`)}),
+		data.NewField("resource_attributes", nil, []*string{str(`{"service.version":"1"}`)}),
+		data.NewField("scope_attributes", nil, []*string{str(`{"scope.extra":"v"}`)}),
+		data.NewField("span_events", nil, []*string{str(events)}),
+	)
+
+	// Raw SQL `SELECT *` has no builder columns: discover attributes/events.
+	out := TransformTraceDetailFrame(frame, nil, "nanoseconds")
+	require.NotNil(t, out)
+
+	var tags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[7].At(0).(json.RawMessage), &tags))
+	assert.Contains(t, tags, map[string]any{"key": "gen_ai.system", "value": "openai"})
+	assert.Contains(t, tags, map[string]any{"key": "scope.extra", "value": "v"})
+
+	var serviceTags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[8].At(0).(json.RawMessage), &serviceTags))
+	assert.Contains(t, serviceTags, map[string]any{"key": "service.version", "value": "1"})
+
+	logsField, _ := out.FieldByName("logs")
+	require.NotNil(t, logsField)
+	var logs []map[string]any
+	require.NoError(t, json.Unmarshal(logsField.At(0).(json.RawMessage), &logs))
+	require.Len(t, logs, 1)
 }
 
 func TestTransformTraceDetailFrame_ExpandsFlattenedChildrenUnderHintPrefix(t *testing.T) {
