@@ -3,7 +3,6 @@
     "node_modules/**",
     "coverage/**",
     "provisioning/**",
-    "src/dashboards/**",
     "dist/**",
     "yarn.lock",
     "go.sum",

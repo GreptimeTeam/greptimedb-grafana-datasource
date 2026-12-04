@@ -57,25 +57,15 @@ docker run -p 3000:3000 greptime/grafana-greptimedb:latest
 
 You can log in Grafana by visiting http://localhost:3000. The default username and password are both set to admin.
 
-## Included Dashboards
+## Example Dashboards
 
-The plugin ships with two dashboards (same pattern as the ClickHouse
-datasource). After you configure a GreptimeDB data source:
-
-1. Open **Connections → Data sources →** your GreptimeDB instance
-2. Open the **Dashboards** tab
-3. Click **Import** next to a dashboard
-
-Included dashboards:
-
-- **GreptimeDB - OTel Min Demo**
-- **GenAI Observability**
-
-![GenAI Observability](screenshots/genai-observability.jpg)
-
-Sample data for these dashboards can be written into GreptimeDB via the
+For a full GenAI / OTel example (sample data, Flow aggregations, and Grafana
+dashboards), use
 [genai-observability](https://github.com/GreptimeTeam/demo-scene/tree/main/genai-observability)
-demo in [demo-scene](https://github.com/GreptimeTeam/demo-scene).
+in [demo-scene](https://github.com/GreptimeTeam/demo-scene).
+
+That stack installs this GreptimeDB Grafana plugin and uses it for SQL panels
+and the trace waterfall (plus Prometheus for a few OTel histogram panels).
 
 
 ## Connection Settings
@@ -265,6 +255,10 @@ To view a trace waterfall, either:
 - Switch mode to **Trace ID** and enter a trace ID
 - Click a `trace_id` cell in the Trace Search table → "View trace"
 
+Trace ID mode is an exact lookup: it queries only the configured **Trace Id
+Column** and does not apply Trace Search filters (root span / duration), so the
+waterfall always contains every span of that trace.
+
 | Setting | Description | Default |
 |:--------|:------------|---------|
 | **Trace Mode** | `Trace Search` or `Trace ID` | |
@@ -281,12 +275,50 @@ To view a trace waterfall, either:
 
 ![Traces](https://raw.githubusercontent.com/GreptimeTeam/greptimedb-grafana-datasource/refs/heads/main/screenshots/traceconfig.png)
 
-#### Attribute Auto-Discovery
+#### Attribute Mapping
 
-When the Trace ID query uses `SELECT *`, the plugin automatically discovers
-all columns starting with `span_attributes.` and `resource_attributes.` and
-includes them as expandable tags in the waterfall view. No need to manually
-enumerate every attribute column.
+When the Trace ID query uses `SELECT *`, the plugin maps attributes into the
+waterfall view from the **Query Builder column hints** (Tags / Service Tags /
+Events Prefix), not by guessing from arbitrary result columns:
+
+- **greptime_trace_v1** — hint names that are prefixes (e.g.
+  `span_attributes`) also pull in flattened children
+  `span_attributes.*` / `resource_attributes.*`
+- **greptime_trace_v2** — the hinted JSON2 columns `span_attributes`,
+  `resource_attributes`, and `scope_attributes` are unpacked into individual
+  tags (OTel keys such as `gen_ai.request.model` / `service.name`)
+
+For OTel tables the column map is applied automatically for a new query, when
+the table changes, or when OTel is turned on. For custom tables, configure the
+Tags / Service Tags / Events Prefix fields; a new query also backfills them from
+the table schema. Existing queries keep their saved mapping unchanged, so
+clearing a field stays cleared across reloads. Raw SQL queries (`SELECT *`, no
+builder columns) fall back to discovering `span_attributes*` /
+`resource_attributes*` / `span_events` from the result fields.
+
+Root spans are selected with `parent_span_id IS NULL OR parent_span_id = ''`,
+because GreptimeDB trace tables define that column as `STRING NULL` and writers
+may store a missing parent as either NULL or the empty string.
+
+#### Filtering JSON / JSON2 keys
+
+In Query Builder filters, JSON2 columns (e.g. Trace v2 `span_attributes`) are
+sampled for outermost keys and offered as suggestions. You can also pick the
+JSON column (e.g. `span_attributes`) and type/edit the key in the adjacent text
+box (e.g. `gen_ai.system`) — the key field stays editable. Sampling is
+best-effort (`LIMIT 200`) and may miss rare keys. Only JSON2 (Struct) columns are
+sampled: plain `Json` columns use `json_get_*` functions, not the
+`column."key"` syntax, so they are not offered as builder suggestions. Generated SQL:
+
+```sql
+"span_attributes"."gen_ai.system"::STRING = 'openai'
+```
+
+Flattened v1 column filters are unchanged.
+
+JSON / JSON2 columns and their sampled keys are intentionally **not** offered in
+`GROUP BY`, `ORDER BY`, or aggregate pickers: these clauses do not yet emit the
+`column."key"` expression, so exposing them there would generate invalid SQL.
 
 ## SQL Macros
 
@@ -361,6 +393,22 @@ Yarn 1.x is required for this project. Execute these commands in code root folde
    ```bash
    docker compose up
    ```
+
+5. Seed e2e fixtures and run Playwright smoke tests
+
+   ```bash
+   bash scripts/seed-e2e.sh
+   yarn e2e
+   ```
+
+   Self-contained report (screenshots embedded as base64 — open from disk, no web server):
+
+   ```bash
+   yarn e2e:report
+   # or: open artifacts/e2e/report.html
+   ```
+
+   Named PNGs are also written under `test-results/screenshots/` (`sql-*.png`, `builder-*.png`).
 
 ## License
 

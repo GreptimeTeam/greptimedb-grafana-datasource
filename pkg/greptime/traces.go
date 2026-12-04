@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,12 +23,16 @@ const (
 	hintTraceTags         = "trace_tags"
 	hintTraceServiceTags  = "trace_service_tags"
 	hintTraceStatusCode   = "trace_status_code"
+	hintTraceEventsPrefix = "trace_events_prefix"
 )
 
 // TransformTraceDetailFrames reshapes long SQL frames into Grafana Trace panel frames.
 // Mirrors src/greptimedb transformDataFrameToTraceDetails:
 //   - maps core columns (via Grafana aliases or builder column hints)
-//   - folds flattened attribute columns into tags / serviceTags [{key,value},…]
+//   - folds flattened v1 attribute columns (span_attributes.*) into tags / serviceTags
+//   - unpacks greptime_trace_v2 JSON2 columns (span_attributes / resource_attributes /
+//     scope_attributes) into individual tags with OTel attribute keys
+//   - unpacks span_events into Grafana Trace panel "logs"
 func TransformTraceDetailFrames(frames []*data.Frame, columns []BuilderColumn, durationUnit string) []*data.Frame {
 	out := make([]*data.Frame, 0, len(frames))
 	for _, frame := range frames {
@@ -49,34 +54,20 @@ func TransformTraceDetailFrame(frame *data.Frame, columns []BuilderColumn, durat
 		fieldByName[strings.ToLower(f.Name)] = f
 	}
 
-	tagNames := columnNamesByHint(columns, hintTraceTags)
-	serviceTagNames := columnNamesByHint(columns, hintTraceServiceTags)
+	// Attribute families follow Query Builder hints when columns are mapped
+	// (clearing Tags / Service Tags / Events hides them). Raw SQL has no builder
+	// columns, so fall back to discovering OTel attribute columns from the frame.
+	rawSQL := len(columns) == 0
+	tagNames := expandHintedAttributeColumns(fieldByName, columnNamesByHint(columns, hintTraceTags))
+	serviceTagNames := expandHintedAttributeColumns(fieldByName, columnNamesByHint(columns, hintTraceServiceTags))
+	if rawSQL {
+		tagNames = autoDiscoverAttributeColumns(fieldByName, "span_attributes")
+		serviceTagNames = autoDiscoverAttributeColumns(fieldByName, "resource_attributes")
+	}
+	hasTagHints := len(tagNames) > 0
 
-	// Auto-discover span_attributes.* and resource_attributes.* columns not
-	// explicitly listed in builder columns. This lets SELECT * include all
-	// attribute columns without requiring the builder to enumerate every one.
-	knownNames := map[string]bool{}
-	for _, f := range frame.Fields {
-		knownNames[strings.ToLower(f.Name)] = true
-	}
-	knownSet := make(map[string]bool, len(tagNames)+len(serviceTagNames))
-	for _, n := range tagNames {
-		knownSet[strings.ToLower(n)] = true
-	}
-	for _, n := range serviceTagNames {
-		knownSet[strings.ToLower(n)] = true
-	}
-	for name := range knownNames {
-		lower := strings.ToLower(name)
-		if !knownSet[lower] {
-			if strings.HasPrefix(lower, "span_attributes.") {
-				tagNames = append(tagNames, name)
-			} else if strings.HasPrefix(lower, "resource_attributes.") {
-				serviceTagNames = append(serviceTagNames, name)
-			}
-		}
-	}
-
+	// Core identity fields: builder hint wins; Grafana/OTel aliases are fallback
+	// so partial configs and SELECT * still produce a waterfall.
 	traceIDField := findTraceField(fieldByName, columns, hintTraceID, "traceID", "trace_id")
 	spanIDField := findTraceField(fieldByName, columns, hintTraceSpanID, "spanID", "span_id")
 	parentField := findTraceField(fieldByName, columns, hintTraceParentSpanID, "parentSpanID", "parent_span_id")
@@ -101,6 +92,12 @@ func TransformTraceDetailFrame(frame *data.Frame, columns []BuilderColumn, durat
 	statusCodes := make([]*float64, rowCount)
 	tagsJSON := make([]json.RawMessage, rowCount)
 	serviceTagsJSON := make([]json.RawMessage, rowCount)
+	logsJSON := make([]json.RawMessage, rowCount)
+
+	eventsField := findFieldByHint(fieldByName, columns, hintTraceEventsPrefix)
+	if eventsField == nil && rawSQL {
+		eventsField = fieldByName["span_events"]
+	}
 
 	durationIsAlreadyMs := durationField != nil && strings.EqualFold(durationField.Name, "duration")
 	durationIsMsAlias := durationField != nil && strings.EqualFold(durationField.Name, "dur_ms")
@@ -132,13 +129,20 @@ func TransformTraceDetailFrame(frame *data.Frame, columns []BuilderColumn, durat
 		if existingTags != nil {
 			tagsJSON[row] = rawJSONAt(existingTags, row)
 		} else {
-			tagsJSON[row] = marshalKeyValues(collectKeyValues(fieldByName, tagNames, row))
+			tags := collectAttributeKeyValues(fieldByName, tagNames, row)
+			// OTel scope attrs fold into span tags only when Tags Column is mapped.
+			if hasTagHints {
+				tags = append(tags, unpackJSONObjectField(fieldByName, "scope_attributes", row)...)
+			}
+			tagsJSON[row] = marshalKeyValues(tags)
 		}
 		if existingServiceTags != nil {
 			serviceTagsJSON[row] = rawJSONAt(existingServiceTags, row)
 		} else {
-			serviceTagsJSON[row] = marshalKeyValues(collectKeyValues(fieldByName, serviceTagNames, row))
+			serviceTagsJSON[row] = marshalKeyValues(collectAttributeKeyValues(fieldByName, serviceTagNames, row))
 		}
+
+		logsJSON[row] = parseSpanEventsLogs(valueAt(eventsField, row))
 	}
 
 	fields := []*data.Field{
@@ -165,7 +169,9 @@ func TransformTraceDetailFrame(frame *data.Frame, columns []BuilderColumn, durat
 	tagsField.SetConfig(&data.FieldConfig{})
 	serviceTagsField := data.NewField("serviceTags", nil, serviceTagsJSON)
 	serviceTagsField.SetConfig(&data.FieldConfig{})
-	fields = append(fields, tagsField, serviceTagsField)
+	logsField := data.NewField("logs", nil, logsJSON)
+	logsField.SetConfig(&data.FieldConfig{})
+	fields = append(fields, tagsField, serviceTagsField, logsField)
 
 	out := data.NewFrame("Trace Details", fields...)
 	out.RefID = frame.RefID
@@ -188,12 +194,22 @@ func columnNamesByHint(columns []BuilderColumn, hint string) []string {
 	return names
 }
 
+// findTraceField prefers Query Builder column hints, then falls back to aliases
+// (Grafana names / OTel defaults) when that hint is unset.
 func findTraceField(fieldByName map[string]*data.Field, columns []BuilderColumn, hint string, aliases ...string) *data.Field {
+	if f := findFieldByHint(fieldByName, columns, hint); f != nil {
+		return f
+	}
 	for _, alias := range aliases {
 		if f := fieldByName[strings.ToLower(alias)]; f != nil {
 			return f
 		}
 	}
+	return nil
+}
+
+// findFieldByHint resolves a frame field only from builder column hints.
+func findFieldByHint(fieldByName map[string]*data.Field, columns []BuilderColumn, hint string) *data.Field {
 	for _, c := range columns {
 		if c.Hint == hint && c.Name != "" {
 			if f := fieldByName[strings.ToLower(c.Name)]; f != nil {
@@ -204,9 +220,71 @@ func findTraceField(fieldByName map[string]*data.Field, columns []BuilderColumn,
 	return nil
 }
 
-func collectKeyValues(fieldByName map[string]*data.Field, names []string, row int) []map[string]any {
+// expandHintedAttributeColumns keeps configured attribute columns and, for each
+// hint like "span_attributes", also includes flattened children "span_attributes.*".
+func expandHintedAttributeColumns(fieldByName map[string]*data.Field, hinted []string) []string {
+	if len(hinted) == 0 {
+		return nil
+	}
+	known := make(map[string]bool, len(hinted))
+	out := make([]string, 0, len(hinted))
+	for _, name := range hinted {
+		lower := strings.ToLower(name)
+		if known[lower] {
+			continue
+		}
+		known[lower] = true
+		out = append(out, name)
+	}
+	var discovered []string
+	for name := range fieldByName {
+		lower := strings.ToLower(name)
+		if known[lower] {
+			continue
+		}
+		for _, hintName := range hinted {
+			prefix := strings.ToLower(hintName) + "."
+			if strings.HasPrefix(lower, prefix) {
+				discovered = append(discovered, name)
+				known[lower] = true
+				break
+			}
+		}
+	}
+	sort.Strings(discovered)
+	return append(out, discovered...)
+}
+
+// autoDiscoverAttributeColumns returns the exact OTel attribute column (when the
+// frame has it) plus flattened children. Used for raw SQL without builder hints.
+func autoDiscoverAttributeColumns(fieldByName map[string]*data.Field, root string) []string {
+	rootLower := strings.ToLower(root)
+	var out []string
+	if f, ok := fieldByName[rootLower]; ok && f != nil {
+		out = append(out, f.Name)
+	}
+	var children []string
+	for lower, f := range fieldByName {
+		if f == nil {
+			continue
+		}
+		if strings.HasPrefix(lower, rootLower+".") {
+			children = append(children, f.Name)
+		}
+	}
+	sort.Strings(children)
+	return append(out, children...)
+}
+
+// collectAttributeKeyValues builds Grafana tag pairs from builder-mapped columns.
+// JSON/JSON2 object columns are unpacked; scalar/flattened columns become one tag each.
+func collectAttributeKeyValues(fieldByName map[string]*data.Field, names []string, row int) []map[string]any {
 	out := make([]map[string]any, 0, len(names))
 	for _, name := range names {
+		if unpacked := unpackJSONObjectField(fieldByName, name, row); len(unpacked) > 0 {
+			out = append(out, unpacked...)
+			continue
+		}
 		f := fieldByName[strings.ToLower(name)]
 		if f == nil {
 			continue
@@ -215,9 +293,91 @@ func collectKeyValues(fieldByName map[string]*data.Field, names []string, row in
 		if v == nil {
 			continue
 		}
+		// Skip empty JSON containers that failed to unpack as objects.
+		if s, ok := v.(string); ok && (strings.TrimSpace(s) == "" || s == "{}" || s == "[]") {
+			continue
+		}
 		out = append(out, map[string]any{"key": name, "value": v})
 	}
 	return out
+}
+
+func unpackJSONObjectField(fieldByName map[string]*data.Field, column string, row int) []map[string]any {
+	f := fieldByName[strings.ToLower(column)]
+	if f == nil {
+		return nil
+	}
+	obj, ok := asJSONObject(valueAt(f, row))
+	if !ok || len(obj) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, map[string]any{"key": k, "value": normalizeTagValue(obj[k])})
+	}
+	return out
+}
+
+func asJSONObject(v any) (map[string]any, bool) {
+	if v == nil {
+		return nil, false
+	}
+	switch t := v.(type) {
+	case map[string]any:
+		return t, true
+	case json.RawMessage:
+		return parseJSONObject([]byte(t))
+	case []byte:
+		return parseJSONObject(t)
+	case string:
+		if strings.TrimSpace(t) == "" {
+			return nil, false
+		}
+		return parseJSONObject([]byte(t))
+	default:
+		// Last resort: marshal then parse (e.g. map[string]string from some drivers).
+		raw, err := json.Marshal(t)
+		if err != nil {
+			return nil, false
+		}
+		return parseJSONObject(raw)
+	}
+}
+
+func parseJSONObject(raw []byte) (map[string]any, bool) {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, false
+	}
+	return obj, true
+}
+
+func normalizeTagValue(v any) any {
+	switch t := v.(type) {
+	case nil:
+		return nil
+	case string, float64, bool:
+		return t
+	case json.Number:
+		if i, err := t.Int64(); err == nil {
+			return float64(i)
+		}
+		if f, err := t.Float64(); err == nil {
+			return f
+		}
+		return t.String()
+	default:
+		raw, err := json.Marshal(t)
+		if err != nil {
+			return fmt.Sprint(t)
+		}
+		return string(raw)
+	}
 }
 
 func marshalKeyValues(kvs []map[string]any) json.RawMessage {
@@ -229,6 +389,125 @@ func marshalKeyValues(kvs []map[string]any) json.RawMessage {
 		return json.RawMessage("[]")
 	}
 	return raw
+}
+
+// parseSpanEventsLogs converts greptime_trace_v2 span_events JSON into Grafana
+// Trace panel logs: [{ timestamp: ms, fields: [{ key, value }, ...] }, ...]
+func parseSpanEventsLogs(value any) json.RawMessage {
+	events := asJSONArray(value)
+	if len(events) == 0 {
+		return json.RawMessage("[]")
+	}
+
+	logs := make([]map[string]any, 0, len(events))
+	for _, rawEvent := range events {
+		event, ok := rawEvent.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		fields := make([]map[string]any, 0)
+		name, _ := event["name"].(string)
+		// Grafana TraceView AccordianLogs prefers a top-level log.name for the
+		// summary label; also keep "event" in fields (Jaeger-style).
+		if name != "" {
+			fields = append(fields, map[string]any{"key": "event", "value": name})
+		}
+		if attrs, ok := asJSONObject(event["attributes"]); ok {
+			keys := make([]string, 0, len(attrs))
+			for k := range attrs {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				fields = append(fields, map[string]any{"key": k, "value": normalizeTagValue(attrs[k])})
+			}
+		}
+
+		logEntry := map[string]any{
+			"timestamp": spanEventTimestampMs(event["time"]),
+			"fields":    fields,
+		}
+		if name != "" {
+			logEntry["name"] = name
+		}
+		logs = append(logs, logEntry)
+	}
+
+	return marshalKeyValues(logs)
+}
+
+func asJSONArray(v any) []any {
+	if v == nil {
+		return nil
+	}
+	switch t := v.(type) {
+	case []any:
+		return t
+	case json.RawMessage:
+		return parseJSONArray([]byte(t))
+	case []byte:
+		return parseJSONArray(t)
+	case string:
+		if strings.TrimSpace(t) == "" || t == "[]" {
+			return nil
+		}
+		return parseJSONArray([]byte(t))
+	default:
+		raw, err := json.Marshal(t)
+		if err != nil {
+			return nil
+		}
+		return parseJSONArray(raw)
+	}
+}
+
+func parseJSONArray(raw []byte) []any {
+	var arr []any
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return nil
+	}
+	return arr
+}
+
+func spanEventTimestampMs(v any) int64 {
+	if v == nil {
+		return 0
+	}
+	switch t := v.(type) {
+	case float64:
+		// Heuristic: values that look like seconds vs ms vs ns.
+		if t > 1e14 {
+			return int64(t / 1e6)
+		}
+		if t > 1e11 {
+			return int64(t)
+		}
+		return int64(t * 1000)
+	case string:
+		s := strings.TrimSpace(t)
+		if s == "" {
+			return 0
+		}
+		layouts := []string{
+			"2006-01-02 15:04:05.999999-0700",
+			"2006-01-02 15:04:05.999999Z07:00",
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02 15:04:05.999999",
+			"2006-01-02 15:04:05",
+		}
+		for _, layout := range layouts {
+			if parsed, err := time.Parse(layout, s); err == nil {
+				return parsed.UnixMilli()
+			}
+		}
+		return 0
+	case time.Time:
+		return t.UnixMilli()
+	default:
+		return 0
+	}
 }
 
 func rawJSONAt(field *data.Field, row int) json.RawMessage {

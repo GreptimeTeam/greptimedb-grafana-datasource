@@ -70,6 +70,9 @@ const defaultTraceConfig: GreptimeTracesConfig = {
   durationColumn: 'duration_nano',
   durationUnit: TimeUnit.Nanoseconds,
   startTimeColumn: 'timestamp',
+  tagsColumn: 'span_attributes',
+  serviceTagsColumn: 'resource_attributes',
+  eventsColumnPrefix: 'span_events',
 }
 
 /**
@@ -120,6 +123,14 @@ export const useConfigDefaults = (options: DataSourceSettings<GreptimeConfig>, o
         ...jsonData.traces,
         ...defaultTraceConfig,
         defaultTable: defaultTraceTable
+      };
+    } else {
+      // Backfill attribute columns for configs created before these defaults existed
+      jsonData.traces = {
+        ...jsonData.traces,
+        tagsColumn: jsonData.traces.tagsColumn ?? defaultTraceConfig.tagsColumn,
+        serviceTagsColumn: jsonData.traces.serviceTagsColumn ?? defaultTraceConfig.serviceTagsColumn,
+        eventsColumnPrefix: jsonData.traces.eventsColumnPrefix ?? defaultTraceConfig.eventsColumnPrefix,
       };
     }
 

@@ -16,6 +16,25 @@ describe('GroupByEditor', () => {
     expect(result.container.firstChild).not.toBeNull();
   });
 
+  it('hides JSON/JSON2 columns and JSON path suggestions', () => {
+    const allColumns: readonly TableColumn[] = [
+      { name: 'a', type: 'string', picklistValues: [] },
+      { name: 'span_attributes', type: 'Json2', picklistValues: [] },
+      {
+        name: 'span_attributes.gen_ai.system',
+        type: 'String',
+        picklistValues: [],
+        jsonPath: { column: 'span_attributes', key: 'gen_ai.system' },
+      },
+    ];
+    const result = render(<GroupByEditor allColumns={allColumns} groupBy={[]} onGroupByChange={() => {}} />);
+
+    fireEvent.keyDown(result.getByRole('combobox'), { key: 'ArrowDown' });
+    expect(result.queryAllByText('a').length).toBe(1);
+    expect(result.queryAllByText('span_attributes').length).toBe(0);
+    expect(result.queryAllByText('span_attributes.gen_ai.system').length).toBe(0);
+  });
+
   it('should call onGroupByChange when a new column is selected', () => {
     const allColumns: readonly TableColumn[] = [{ name: 'a', type: 'string', picklistValues: [] }];
     const groupBy: string[] = ['b'];

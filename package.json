@@ -8,10 +8,10 @@
   "scripts": {
     "build": "webpack -c ./.config/webpack/webpack.config.ts --env production",
     "dev": "webpack -w -c ./.config/webpack/webpack.config.ts --env development",
-    "e2e:report": "yarn playwright show-report",
+    "e2e:report": "open artifacts/e2e/report.html",
     "e2e:ui": "yarn playwright test --ui",
+    "e2e:seed": "bash scripts/seed-e2e.sh",
     "e2e": "playwright test",
-    "gen-dashboards": "node ./gen-db-dashboards",
     "lint:fix": "yarn run lint --fix",
     "lint": "eslint --cache --ignore-path ./.gitignore --ext .js,.jsx,.ts,.tsx .",
     "server": "docker compose up --build",

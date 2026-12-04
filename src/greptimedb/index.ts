@@ -7,7 +7,8 @@ import {
 } from '@grafana/data';
 
 import { GreptimeDataTypes, GreptimeResponse } from './types';
-import { getColumnsByHint, logColumnHintsToAlias } from 'data/sqlGenerator';
+import { unpackJsonObjectEntries } from 'data/jsonColumns';
+import { getColumnByHint, getColumnsByHint, logColumnHintsToAlias } from 'data/sqlGenerator';
 import { ColumnHint, QueryBuilderOptions } from 'types/queryBuilder';
 import { GreptimeQuery } from 'types/sql';
 
@@ -310,6 +311,165 @@ export function transformDataFrameToLogs(frame: DataFrame, query: GreptimeQuery,
   });
 }
 
+type TraceTagKV = { key: string; value: any };
+
+function normalizeTraceTagValue(value: unknown): any {
+  if (value == null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/** Unpack a greptime_trace_v2 JSON2 object into Grafana tag pairs (OTel keys). */
+function unpackJSONObjectTags(value: unknown): TraceTagKV[] {
+  return unpackJsonObjectEntries(value, normalizeTraceTagValue) as TraceTagKV[];
+}
+
+/**
+ * Build tags from Query Builder–mapped columns.
+ * With builder columns, only hint names and their "hint.*" children are used
+ * (clearing a field hides it). With no builder columns (raw SQL `SELECT *`),
+ * pass `autoDiscoverRoot` to rediscover `<root>` / `<root>.*` from the frame.
+ */
+function collectAttributeTags(
+  valuesByName: Map<string, any>,
+  hintedNames: string[],
+  autoDiscoverRoot?: string
+): TraceTagKV[] {
+  const roots = hintedNames.length > 0 ? hintedNames : autoDiscoverRoot ? [autoDiscoverRoot] : [];
+  if (!roots.length) {
+    return [];
+  }
+
+  const names: string[] = [];
+  const seen = new Set<string>();
+  const addName = (name: string) => {
+    const lower = name.toLowerCase();
+    if (seen.has(lower)) {
+      return;
+    }
+    seen.add(lower);
+    names.push(name);
+  };
+
+  hintedNames.forEach(addName);
+  for (const name of valuesByName.keys()) {
+    const lower = name.toLowerCase();
+    if (seen.has(lower)) {
+      continue;
+    }
+    for (const root of roots) {
+      const lowerRoot = root.toLowerCase();
+      if (lower === lowerRoot || lower.startsWith(`${lowerRoot}.`)) {
+        addName(name);
+        break;
+      }
+    }
+  }
+  names.sort((a, b) => a.localeCompare(b));
+
+  const out: TraceTagKV[] = [];
+  for (const name of names) {
+    if (!valuesByName.has(name)) {
+      continue;
+    }
+    const value = valuesByName.get(name);
+    const unpacked = unpackJSONObjectTags(value);
+    if (unpacked.length > 0) {
+      out.push(...unpacked);
+      continue;
+    }
+    if (value == null || value === '' || value === '{}' || value === '[]') {
+      continue;
+    }
+    out.push({ key: name, value });
+  }
+  return out;
+}
+
+/** Prefer Query Builder hint column, then fall back to Grafana/OTel aliases. */
+function valueByHintOrAlias(
+  valuesByName: Map<string, any>,
+  builderOptions: QueryBuilderOptions,
+  hint: ColumnHint,
+  ...aliases: string[]
+): any {
+  const hinted = getColumnByHint(builderOptions, hint)?.name;
+  if (hinted && valuesByName.has(hinted)) {
+    return valuesByName.get(hinted);
+  }
+  for (const alias of aliases) {
+    if (valuesByName.has(alias)) {
+      return valuesByName.get(alias);
+    }
+  }
+  return undefined;
+}
+
+function buildTraceSpanFromValues(
+  valuesByName: Map<string, any>,
+  builderOptions: QueryBuilderOptions,
+  tagColumnNames: string[],
+  serviceTagColumnNames: string[]
+): GrafanaTraceSpan {
+  // Raw SQL (no builder column mapping): fall back to OTel column discovery.
+  const rawSqlMode = !builderOptions.columns?.length;
+  const tags = [
+    ...collectAttributeTags(valuesByName, tagColumnNames, rawSqlMode ? 'span_attributes' : undefined),
+    ...(tagColumnNames.length > 0 || rawSqlMode
+      ? unpackJSONObjectTags(valuesByName.get('scope_attributes'))
+      : []),
+  ];
+  const serviceTags = collectAttributeTags(
+    valuesByName,
+    serviceTagColumnNames,
+    rawSqlMode ? 'resource_attributes' : undefined
+  );
+
+  const eventsColumn = getColumnByHint(builderOptions, ColumnHint.TraceEventsPrefix)?.name;
+  const events = eventsColumn
+    ? parseSpanEvents(valuesByName.get(eventsColumn))
+    : rawSqlMode
+      ? parseSpanEvents(valuesByName.get('span_events'))
+      : null;
+  const logs = events && events.length > 0 ? transformGreptimeDBEvents(events) : [];
+
+  const timestamp = valueByHintOrAlias(valuesByName, builderOptions, ColumnHint.Time, 'timestamp', 'startTime', 'ts_ms');
+
+  return {
+    traceId: valueByHintOrAlias(valuesByName, builderOptions, ColumnHint.TraceId, 'trace_id', 'traceID'),
+    spanId: valueByHintOrAlias(valuesByName, builderOptions, ColumnHint.TraceSpanId, 'span_id', 'spanID'),
+    parentSpanId: valueByHintOrAlias(valuesByName, builderOptions, ColumnHint.TraceParentSpanId, 'parent_span_id', 'parentSpanID') || undefined,
+    operationName: valueByHintOrAlias(valuesByName, builderOptions, ColumnHint.TraceOperationName, 'span_name', 'operationName', 'operation_name') || 'unknown',
+    serviceName: valueByHintOrAlias(valuesByName, builderOptions, ColumnHint.TraceServiceName, 'service_name', 'serviceName') || 'unknown',
+    startTime: timestamp != null ? new Date(timestamp).getTime() : NaN,
+    duration: valueByHintOrAlias(valuesByName, builderOptions, ColumnHint.TraceDurationTime, 'duration_nano', 'duration', 'dur_ms'),
+    tags,
+    serviceTags,
+    logs,
+  };
+}
+
+function parseSpanEvents(value: unknown): any[] | null {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    try {
+      const events = JSON.parse(value);
+      return Array.isArray(events) ? events : null;
+    } catch (e) {
+      console.error('Failed to parse span_events from GreptimeDB:', value, e);
+      return null;
+    }
+  }
+  return null;
+}
+
 /** Converts a long backend DataFrame (M1 Go path) into trace detail frames. */
 export function transformDataFrameToTraceDetails(frame: DataFrame, builderOptions: QueryBuilderOptions): DataFrame[] {
   if (!frame?.fields?.length || !frame.length) {
@@ -325,50 +485,19 @@ export function transformDataFrameToTraceDetails(frame: DataFrame, builderOption
 
   const spans: GrafanaTraceSpan[] = [];
   for (let row = 0; row < rowCount; row++) {
-    const data: Record<string, any> = { span_attributes: [], service_attributes: [] };
-
+    const valuesByName = new Map<string, any>();
+    for (const field of frame.fields) {
+      valuesByName.set(field.name, getFieldValues(field, rowCount)[row]);
+    }
+    // Prefer builder column order / aliases when present.
     columns.forEach((schema) => {
       const field = fieldMap.get(schema.name);
-      const value = field ? getFieldValues(field, rowCount)[row] : undefined;
-      if (tagColumnNames.indexOf(schema.name) > -1) {
-        data.span_attributes.push({ key: schema.name, value });
-      } else if (serviceTagColumnNames.indexOf(schema.name) > -1) {
-        data.service_attributes.push({ key: schema.name, value });
-      } else {
-        data[schema.name] = value;
+      if (field) {
+        valuesByName.set(schema.name, getFieldValues(field, rowCount)[row]);
       }
     });
 
-    let logs: GrafanaTraceSpan['logs'] = [];
-    if (data.span_events) {
-      let events: any[] | null = null;
-      if (Array.isArray(data.span_events)) {
-        events = data.span_events;
-      } else if (typeof data.span_events === 'string' && data.span_events.trim()) {
-        try {
-          events = JSON.parse(data.span_events);
-        } catch (e) {
-          console.error('Failed to parse span_events from GreptimeDB:', data.span_events, e);
-          events = null;
-        }
-      }
-      if (Array.isArray(events) && events.length > 0) {
-        logs = transformGreptimeDBEvents(events);
-      }
-    }
-
-    spans.push({
-      traceId: data.trace_id,
-      spanId: data.span_id,
-      parentSpanId: data.parent_span_id || undefined,
-      operationName: data.span_name || 'unknown',
-      serviceName: data.service_name || 'unknown',
-      startTime: new Date(data.timestamp).getTime(),
-      duration: data.duration_nano,
-      tags: data.span_attributes,
-      serviceTags: data.service_attributes,
-      logs,
-    });
+    spans.push(buildTraceSpanFromValues(valuesByName, builderOptions, tagColumnNames, serviceTagColumnNames));
   }
 
   const traceFrame = createDataFrame({
@@ -384,6 +513,7 @@ export function transformDataFrameToTraceDetails(frame: DataFrame, builderOption
       { name: 'duration', type: FieldType.number, values: spans.map((s) => s.duration), config: { unit: 'ms' } },
       { name: 'tags', type: FieldType.other, values: spans.map((s) => s.tags) },
       { name: 'serviceTags', type: FieldType.other, values: spans.map((s) => s.serviceTags) },
+      { name: 'logs', type: FieldType.other, values: spans.map((s) => s.logs) },
     ],
     meta: {
       preferredVisualisationType: 'trace',
@@ -417,69 +547,18 @@ export function transformGreptimeDBTraceDetails(response: GreptimeResponse, buil
   if (!response?.output?.[0]?.records?.rows) {
     return [];
   }
-  const columns = builderOptions.columns || []
+  const columns = builderOptions.columns || [];
   const records = response.output[0].records;
-  // const columnSchemas = records.schema.column_schemas;
   const rows = records.rows;
+  const tagColumnNames = getColumnsByHint(builderOptions, ColumnHint.TraceTags)?.map((v) => v.name) || [];
+  const serviceTagColumnNames = getColumnsByHint(builderOptions, ColumnHint.TraceServiceTags)?.map((v) => v.name) || [];
 
-  const spans: GrafanaTraceSpan[] = rows.map(row => {
-    const data: Record<string, any> = { span_attributes: [], service_attributes: [] };
-    const tagColumnNames = getColumnsByHint(builderOptions, ColumnHint.TraceTags)?.map((v) => v.name) || []
-    const serticeTagColumnNames = getColumnsByHint(builderOptions, ColumnHint.TraceServiceTags)?.map((v) => v.name) || []
+  const spans: GrafanaTraceSpan[] = rows.map((row) => {
+    const valuesByName = new Map<string, any>();
     columns.forEach((schema, index) => {
-      if (tagColumnNames?.indexOf(schema.name) > -1) {
-        data['span_attributes'].push({
-          key: schema.name,
-          value: row[index]
-        })
-      } else if (serticeTagColumnNames?.indexOf(schema.name) > -1) {
-        data['service_attributes'].push({
-          key: schema.name,
-          value: row[index]
-        })
-      } else {
-        data[schema.name] = row[index];
-      }
-
+      valuesByName.set(schema.name, row[index]);
     });
-
-
-    let logs: GrafanaTraceSpan['logs'] = [];
-
-    if (data.span_events) {
-      let events: any[] | null = null;
-
-      if (Array.isArray(data.span_events)) {
-        // GreptimeDB already returned a parsed array (including the empty [] case)
-        events = data.span_events;
-      } else if (typeof data.span_events === 'string' && data.span_events.trim()) {
-        // Non-empty JSON string – attempt to parse
-        try {
-          events = JSON.parse(data.span_events);
-        } catch (e) {
-          console.error('Failed to parse span_events from GreptimeDB:', data.span_events, e);
-          events = null;
-        }
-      }
-
-      if (Array.isArray(events) && events.length > 0) {
-        logs = transformGreptimeDBEvents(events);
-      }
-    }
-
-    return {
-      traceId: data.trace_id,
-      spanId: data.span_id,
-      parentSpanId: data.parent_span_id || undefined,
-      operationName: data.span_name || 'unknown',
-      serviceName: data.service_name || 'unknown',
-      startTime: new Date(data.timestamp).getTime(),
-      duration: data.duration_nano,
-      tags: data.span_attributes,
-      serviceTags: data.service_attributes,
-      logs,
-      // Map other relevant fields like span_kind, span_status_code, etc.
-    };
+    return buildTraceSpanFromValues(valuesByName, builderOptions, tagColumnNames, serviceTagColumnNames);
   });
 
   const fields = [
@@ -489,16 +568,10 @@ export function transformGreptimeDBTraceDetails(response: GreptimeResponse, buil
     { name: 'operationName', type: FieldType.string, values: spans.map(s => s.operationName) },
     { name: 'serviceName', type: FieldType.string, values: spans.map(s => s.serviceName) },
     { name: 'startTime', type: FieldType.time, values: spans.map(s => s.startTime) },
-    //   { name: 'duration', type: FieldType.number, values: [
-    //     50,
-    //     100
-    // ],
-    // "config": { "unit": "ms" }, },
     { name: 'duration', type: FieldType.number, values: spans.map(s => s.duration), "config": { "unit": "ms" }, },
     { name: 'tags', type: FieldType.other, values: spans.map(s => s.tags) },
     { name: 'serviceTags', type: FieldType.other, values: spans.map(s => s.serviceTags) },
-    // { name: 'logs', type: FieldType.other, values: spans.map(s => s.logs) },
-    // Add fields for other relevant span properties
+    { name: 'logs', type: FieldType.other, values: spans.map(s => s.logs) },
   ];
 
   const frame = createDataFrame({
@@ -513,14 +586,29 @@ export function transformGreptimeDBTraceDetails(response: GreptimeResponse, buil
   return [frame];
 }
 
-function transformGreptimeDBEvents(events: any[]): Array<{ timestamp: number; fields: Record<string, any> }> {
+function transformGreptimeDBEvents(
+  events: any[]
+): Array<{ timestamp: number; name?: string; fields: Array<{ key: string; value: any }> }> {
   if (!Array.isArray(events)) {
     return [];
   }
-  return events.map(event => ({
-    timestamp: new Date(event.time).getTime(), // Assuming 'time' field in your events
-    fields: event.attributes || {},
-  }));
+  return events.map((event) => {
+    const fields: Array<{ key: string; value: any }> = [];
+    if (event?.name) {
+      fields.push({ key: 'event', value: event.name });
+    }
+    const attrs = event?.attributes;
+    if (attrs && typeof attrs === 'object' && !Array.isArray(attrs)) {
+      for (const key of Object.keys(attrs).sort()) {
+        fields.push({ key, value: attrs[key] });
+      }
+    }
+    return {
+      timestamp: new Date(event.time).getTime(),
+      ...(event?.name ? { name: event.name } : {}),
+      fields,
+    };
+  });
 }
 
 

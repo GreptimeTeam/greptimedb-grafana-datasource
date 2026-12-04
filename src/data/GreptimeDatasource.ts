@@ -54,8 +54,16 @@ import { createElement as createReactElement, ReactNode } from 'react';
 import { dataFrameHasLogLabelWithName, transformQueryResponseWithTraceAndLogLinks } from './utils';
 import { replacePreservingBackendMacros } from './macroTemplate';
 import { prepareVariableQuerySql, interpolateDashboardVariables, filterEmptyScopedVars } from './variableQuerySql';
+import { collectJsonObjectKeys, isJson2ColumnType } from './jsonColumns';
 import { pluginVersion } from 'utils/version';
 import LogsContextPanel from 'components/LogsContextPanel';
+
+/**
+ * Number of rows sampled per JSON2 (Struct) column to discover keys. Current
+ * GreptimeDB releases do not expose distinctJSONPathsAndTypes(), so keys are
+ * collected client-side; keep this small to bound Explore schema-load cost.
+ */
+const JSON_KEY_SAMPLE_LIMIT = 200;
 
 /** Prefer Greptime/Grafana fetch error bodies over an empty Error.message ("Unknown error"). */
 function formatQueryError(error: any): string {
@@ -666,6 +674,9 @@ export class Datasource
     traceConfig.serviceNameColumn && result.set(ColumnHint.TraceServiceName, traceConfig.serviceNameColumn);
     traceConfig.durationColumn && result.set(ColumnHint.TraceDurationTime, traceConfig.durationColumn);
     traceConfig.startTimeColumn && result.set(ColumnHint.Time, traceConfig.startTimeColumn);
+    // Attribute columns are opt-in: only map them when configured. Guessing OTel
+    // names here injects columns that may not exist on v1/custom tables; the
+    // builder backfill and raw-SQL discovery cover the "not configured" case.
     traceConfig.tagsColumn && result.set(ColumnHint.TraceTags, traceConfig.tagsColumn);
     traceConfig.serviceTagsColumn && result.set(ColumnHint.TraceServiceTags, traceConfig.serviceTagsColumn);
     traceConfig.eventsColumnPrefix && result.set(ColumnHint.TraceEventsPrefix, traceConfig.eventsColumnPrefix);
@@ -716,50 +727,56 @@ export class Datasource
   }
 
   /**
-   * Fetches JSON column suggestions for each specified JSON column.
+   * Best-effort JSON2 (Struct) key suggestions by sampling a small number of rows.
+   * Plain Json columns are not sampled: they use json_get_* functions, not the
+   * `column."key"` syntax this builder emits. Current GreptimeDB releases do not
+   * expose distinctJSONPathsAndTypes()/arrayJoin, so JSON2 keys are discovered
+   * client-side. May miss rare keys.
    */
-  async fetchPathsForJSONColumns(database: string | undefined, table: string, jsonColumnName: string): Promise<TableColumn[]> {
+  async fetchPathsForJSONColumns(
+    database: string | undefined,
+    table: string,
+    jsonColumnName: string
+  ): Promise<TableColumn[]> {
     const prefix = Boolean(database) ? `"${database}".` : '';
-    const rawSql = `SELECT arrayJoin(distinctJSONPathsAndTypes(${jsonColumnName})) FROM ${prefix}"${table}" SETTINGS max_execution_time=10`;
-    const frame = await this.runQuery({ rawSql });
-    if (frame.fields?.length === 0) {
+    const quotedCol = `"${String(jsonColumnName).replace(/"/g, '""')}"`;
+
+    const rawSql = `SELECT ${quotedCol} FROM ${prefix}"${table}" LIMIT ${JSON_KEY_SAMPLE_LIMIT}`;
+    try {
+      const frame = await this.runQuery({ rawSql });
+      if (!frame.fields?.length) {
+        return [];
+      }
+      const view = new DataFrameView(frame);
+      const cells: unknown[] = [];
+      for (const row of view) {
+        if (!row) {
+          continue;
+        }
+        // DataFrameView rows expose both field-name and positional access.
+        const cell = row[jsonColumnName] ?? row[0];
+        if (cell != null) {
+          cells.push(cell);
+        }
+      }
+      const keyTypes = collectJsonObjectKeys(cells);
+      const columns: TableColumn[] = [];
+      for (const [key, type] of [...keyTypes.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        columns.push({
+          name: `${jsonColumnName}.${key}`,
+          label: `${jsonColumnName}.${key}`,
+          type,
+          picklistValues: [],
+          jsonPath: { column: jsonColumnName, key },
+        });
+      }
+      return columns;
+    } catch (err) {
+      console.warn('Failed to sample JSON keys for column', jsonColumnName, database, table, err);
       return [];
     }
-
-    const view = new DataFrameView(frame);
-    const jsonPathsAndTypes: Array<[string, string]> = [];
-    for (let x of view) {
-      if (!x || !x[0]) {
-        continue;
-      }
-
-      const kv = JSON.parse(x[0]);
-      if (!kv.keys || !kv.values) {
-        continue;
-      }
-
-      jsonPathsAndTypes.push([kv.keys, kv.values]);
-    }
-
-    const columns: TableColumn[] = [];
-    for (let pathAndTypes of jsonPathsAndTypes) {
-      const path = pathAndTypes[0];
-      const types = pathAndTypes[1];
-      if (!path || !types || types.length === 0) {
-        continue;
-      }
-
-      columns.push({
-        name: `${jsonColumnName}.${path}`,
-        label: `${jsonColumnName}.${path}`,
-        type: types[0],
-        picklistValues: [],
-      })
-    }
-
-    return columns;
   }
-  
+
   /**
    * Fetches column suggestions from the table schema.
    */
@@ -780,7 +797,7 @@ export class Datasource
 
     const results = await Promise.all(
       columns
-        .filter(c => c.type.startsWith("JSON"))
+        .filter(c => isJson2ColumnType(c.type))
         .map(c => this.fetchPathsForJSONColumns(database, table, c.name))
     );
 

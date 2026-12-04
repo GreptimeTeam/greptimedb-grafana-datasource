@@ -238,74 +238,128 @@ describe('GreptimeDatasource', () => {
     });
   });
 
-  describe('fetchPathsForJSONColumns', () => {
-    it('sends a correct query when database and table names are provided', async () => {
+  describe('getDefaultTraceColumns', () => {
+    it('maps only configured trace columns (no OTel attribute fallback)', () => {
       const ds = cloneDeep(mockDatasource);
-      const frame = arrayToDataFrame([
-        JSON.stringify({ keys: 'a.b.c', values: ['Int64'] }),
-        JSON.stringify({ keys: 'a.b.d', values: ['String'] }),
-        JSON.stringify({ keys: 'a.b.e', values: ['Bool'] })
-      ]);
+      ds.settings.jsonData.traces = {
+        traceIdColumn: 'trace_id',
+        spanIdColumn: 'span_id',
+        serviceNameColumn: 'service_name',
+      } as any;
+
+      const columns = ds.getDefaultTraceColumns();
+      expect(columns.get(ColumnHint.TraceId)).toBe('trace_id');
+      expect(columns.get(ColumnHint.TraceSpanId)).toBe('span_id');
+      expect(columns.get(ColumnHint.TraceServiceName)).toBe('service_name');
+      // Unset attribute columns must not be guessed from OTel names.
+      expect(columns.has(ColumnHint.TraceTags)).toBe(false);
+      expect(columns.has(ColumnHint.TraceServiceTags)).toBe(false);
+      expect(columns.has(ColumnHint.TraceEventsPrefix)).toBe(false);
+    });
+
+    it('maps attribute columns when configured', () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.traces = {
+        traceIdColumn: 'trace_id',
+        tagsColumn: 'span_attributes',
+        serviceTagsColumn: 'resource_attributes',
+        eventsColumnPrefix: 'span_events',
+      } as any;
+
+      const columns = ds.getDefaultTraceColumns();
+      expect(columns.get(ColumnHint.TraceTags)).toBe('span_attributes');
+      expect(columns.get(ColumnHint.TraceServiceTags)).toBe('resource_attributes');
+      expect(columns.get(ColumnHint.TraceEventsPrefix)).toBe('span_events');
+    });
+
+    it('returns an empty map when trace settings are absent', () => {
+      const ds = cloneDeep(mockDatasource);
+      ds.settings.jsonData.traces = undefined;
+      expect(ds.getDefaultTraceColumns().size).toBe(0);
+    });
+  });
+
+  describe('fetchPathsForJSONColumns', () => {
+    it('samples the JSON column with LIMIT when database and table are provided', async () => {
+      const ds = cloneDeep(mockDatasource);
+      const frame = arrayToDataFrame([{ jsonCol: JSON.stringify({ 'a.b.c': 1 }) }]);
       const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
       await ds.fetchPathsForJSONColumns('db_name', 'table_name', 'jsonCol');
-      const expected = { rawSql: 'SELECT arrayJoin(distinctJSONPathsAndTypes(jsonCol)) FROM "db_name"."table_name" SETTINGS max_execution_time=10' };
+      const expected = { rawSql: 'SELECT "jsonCol" FROM "db_name"."table_name" LIMIT 200' };
 
       expect(spyOnQuery).toHaveBeenCalledWith(
         expect.objectContaining({ targets: expect.arrayContaining([expect.objectContaining(expected)]) })
       );
     });
 
-    it('sends a correct query when only table name is provided', async () => {
+    it('samples when only table name is provided', async () => {
       const ds = cloneDeep(mockDatasource);
-      const frame = arrayToDataFrame([
-        JSON.stringify({ keys: 'a.b.c', values: ['Int64'] }),
-        JSON.stringify({ keys: 'a.b.d', values: ['String'] }),
-        JSON.stringify({ keys: 'a.b.e', values: ['Bool'] })
-      ]);
+      const frame = arrayToDataFrame([{ jsonCol: '{}' }]);
       const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
       await ds.fetchPathsForJSONColumns('', 'table_name', 'jsonCol');
-      const expected = { rawSql: 'SELECT arrayJoin(distinctJSONPathsAndTypes(jsonCol)) FROM "table_name" SETTINGS max_execution_time=10' };
+      const expected = { rawSql: 'SELECT "jsonCol" FROM "table_name" LIMIT 200' };
 
       expect(spyOnQuery).toHaveBeenCalledWith(
         expect.objectContaining({ targets: expect.arrayContaining([expect.objectContaining(expected)]) })
       );
     });
 
-    it('sends a correct query when table name contains a dot', async () => {
+    it('quotes table names that contain a dot', async () => {
       const ds = cloneDeep(mockDatasource);
-      const frame = arrayToDataFrame([
-        JSON.stringify({ keys: 'a.b.c', values: ['Int64'] }),
-        JSON.stringify({ keys: 'a.b.d', values: ['String'] }),
-        JSON.stringify({ keys: 'a.b.e', values: ['Bool'] })
-      ]);
+      const frame = arrayToDataFrame([{ jsonCol: '{}' }]);
       const spyOnQuery = jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
       await ds.fetchPathsForJSONColumns('', 'table.name', 'jsonCol');
-      const expected = { rawSql: 'SELECT arrayJoin(distinctJSONPathsAndTypes(jsonCol)) FROM "table.name" SETTINGS max_execution_time=10' };
+      const expected = { rawSql: 'SELECT "jsonCol" FROM "table.name" LIMIT 200' };
 
       expect(spyOnQuery).toHaveBeenCalledWith(
         expect.objectContaining({ targets: expect.arrayContaining([expect.objectContaining(expected)]) })
       );
     });
 
-    it('returns correct json columns', async () => {
+    it('returns jsonPath suggestions from sampled objects', async () => {
       const ds = cloneDeep(mockDatasource);
       const frame = arrayToDataFrame([
-        JSON.stringify({ keys: 'a.b.c', values: ['Int64'] }),
-        JSON.stringify({ keys: 'a.b.d', values: ['String'] }),
-        JSON.stringify({ keys: 'a.b.e', values: ['Bool'] })
+        { jsonCol: JSON.stringify({ 'a.b.c': 1, 'a.b.d': 'x', 'a.b.e': true }) },
       ]);
       jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
-      
+
       const jsonColumns = await ds.fetchPathsForJSONColumns('db_name', 'table_name', 'jsonCol');
       expect(jsonColumns).toMatchObject([
-        { name: 'jsonCol.a.b.c', label: 'jsonCol.a.b.c', type: 'Int64', picklistValues: [] },
-        { name: 'jsonCol.a.b.d', label: 'jsonCol.a.b.d', type: 'String', picklistValues: [] },
-        { name: 'jsonCol.a.b.e', label: 'jsonCol.a.b.e', type: 'Bool', picklistValues: [] },
-      ])
+        { name: 'jsonCol.a.b.c', label: 'jsonCol.a.b.c', type: 'Int64', jsonPath: { column: 'jsonCol', key: 'a.b.c' } },
+        { name: 'jsonCol.a.b.d', label: 'jsonCol.a.b.d', type: 'String', jsonPath: { column: 'jsonCol', key: 'a.b.d' } },
+        { name: 'jsonCol.a.b.e', label: 'jsonCol.a.b.e', type: 'Boolean', jsonPath: { column: 'jsonCol', key: 'a.b.e' } },
+      ]);
+    });
+
+    it('returns empty list when sampling fails', async () => {
+      const ds = cloneDeep(mockDatasource);
+      jest.spyOn(ds, 'query').mockImplementation(() => {
+        throw new Error('boom');
+      });
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      await expect(ds.fetchPathsForJSONColumns('db', 't', 'jsonCol')).resolves.toEqual([]);
+      warn.mockRestore();
     });
   });
 
   describe('fetchColumnsFromTable', () => {
+    it('only samples Json2 columns for key suggestions', async () => {
+      const ds = cloneDeep(mockDatasource);
+      const frame = arrayToDataFrame([
+        { name: 'span_attributes', type: 'Json2', table: 'table' },
+        { name: 'span_events', type: 'Json', table: 'table' },
+        { name: 'other', type: 'String', table: 'table' },
+      ]);
+      jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
+      const sample = jest.spyOn(ds, 'fetchPathsForJSONColumns').mockResolvedValue([]);
+
+      await ds.fetchColumnsFromTable('db_name', 'table_name');
+
+      // Plain Json columns do not support column."key" syntax, so only Json2 is sampled.
+      expect(sample).toHaveBeenCalledTimes(1);
+      expect(sample).toHaveBeenCalledWith('db_name', 'table_name', 'span_attributes');
+    });
+
     it('sends a correct query when database and table names are provided', async () => {
       const ds = cloneDeep(mockDatasource);
       const frame = arrayToDataFrame([{ name: 'foo', type: 'string', table: 'table' }]);

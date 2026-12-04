@@ -144,6 +144,23 @@ describe('getOrderByOptions', () => {
     },
   ];
 
+  it('should exclude JSON/JSON2 columns and JSON path suggestions', () => {
+    const columns: readonly TableColumn[] = [
+      { name: 'field1', type: 'string', picklistValues: [] },
+      { name: 'span_attributes', type: 'Json2', picklistValues: [] },
+      {
+        name: 'span_attributes.gen_ai.system',
+        type: 'String',
+        picklistValues: [],
+        jsonPath: { column: 'span_attributes', key: 'gen_ai.system' },
+      },
+    ];
+
+    expect(
+      getOrderByOptions({ database: 'db', table: 'foo', queryType: QueryType.Table, columns: [] }, columns)
+    ).toStrictEqual([{ label: 'field1', value: 'field1' }]);
+  });
+
   it('should return all columns as options', () => {
     expect(
       getOrderByOptions(

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { InlineFormLabel, MultiSelect } from '@grafana/ui';
 import { SelectableValue } from '@grafana/data';
 import { TableColumn } from 'types/queryBuilder';
+import { isJsonLikeColumn } from 'data/jsonColumns';
 import labels from 'labels';
 import { styles } from 'styles';
 import { selectors } from 'selectors';
@@ -16,7 +17,10 @@ export const GroupByEditor = (props: GroupByEditorProps) => {
   const { allColumns, groupBy, onGroupByChange } = props;
   const [isOpen, setIsOpen] = useState(false);
   const { label, tooltip } = labels.components.GroupByEditor;
-  const options: Array<SelectableValue<string>> = allColumns.map(c => ({ label: c.name, value: c.name }));
+  // JSON/JSON2 paths are not supported in GROUP BY.
+  const options: Array<SelectableValue<string>> = allColumns
+    .filter(c => !isJsonLikeColumn(c))
+    .map(c => ({ label: c.name, value: c.name }));
 
   const onChange = (selection: Array<SelectableValue<string>>) => {
     setIsOpen(false);

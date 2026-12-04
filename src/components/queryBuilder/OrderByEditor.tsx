@@ -12,6 +12,7 @@ import {
 import allLabels from 'labels';
 import { styles } from 'styles';
 import { isAggregateQuery } from 'data/sqlGenerator';
+import { isJsonLikeColumn } from 'data/jsonColumns';
 
 interface OrderByItemProps {
   columnOptions: Array<SelectableValue<string>>;
@@ -148,6 +149,10 @@ export const getOrderByOptions = (builder: QueryBuilderOptions, allColumns: read
         allOptions.push({ label: 'time', value: 'time' });
         return;
       }
+      // JSON/JSON2 paths are not supported in ORDER BY.
+      if (isJsonLikeColumn(c)) {
+        return;
+      }
       allOptions.push({ label: c.alias || c.name, value: c.name });
     });
 
@@ -167,7 +172,9 @@ export const getOrderByOptions = (builder: QueryBuilderOptions, allColumns: read
       builder.groupBy.forEach(g => allOptions.push({ label: g, value: g }));
     }
   } else {
-    allColumns.forEach(c => allOptions.push({ label: c.label || c.name, value: c.name }));
+    allColumns
+      .filter(c => !isJsonLikeColumn(c))
+      .forEach(c => allOptions.push({ label: c.label || c.name, value: c.name }));
   }
 
   // Add selected value to the list if it does not exist.

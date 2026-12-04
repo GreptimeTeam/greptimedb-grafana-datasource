@@ -34,6 +34,29 @@ describe('SQL Generator', () => {
     expect(sql).toEqual(expectedSqlParts.join(' '));
   });
 
+  it('generates table query with JSON2 path columns', () => {
+    const opts: QueryBuilderOptions = {
+      database: 'public',
+      table: 'opentelemetry_traces',
+      queryType: QueryType.Table,
+      columns: [
+        {
+          name: 'resource_attributes.service.version',
+          type: 'String',
+          alias: 'resource_attributes.service.version',
+          jsonPath: { column: 'resource_attributes', key: 'service.version' },
+        },
+      ],
+      limit: 1000,
+      orderBy: [],
+    };
+
+    const sql = generateSql(opts);
+    expect(sql).toEqual(
+      'SELECT "resource_attributes"."service.version"::STRING as "resource_attributes.service.version" FROM "public"."opentelemetry_traces" LIMIT 1000'
+    );
+  });
+
   it('generates aggregate table query', () => {
     const opts: QueryBuilderOptions = {
       database: 'default',
@@ -531,6 +554,46 @@ describe('SQL Generator', () => {
     expect(sql).toEqual(expectedSqlParts.join(' '));
   });
 
+  it('trace ID query uses the configured trace ID column and ignores search filters', () => {
+    const opts: QueryBuilderOptions = {
+      database: 'public',
+      table: 'e2e_traces',
+      queryType: QueryType.Traces,
+      columns: [
+        { name: 'traceID', type: 'String', hint: ColumnHint.TraceId },
+        { name: 'ParentSpanId', type: 'String', hint: ColumnHint.TraceParentSpanId },
+        { name: 'Timestamp', type: 'Timestamp', hint: ColumnHint.Time },
+      ],
+      filters: [
+        {
+          filterType: 'custom',
+          condition: 'AND',
+          hint: ColumnHint.TraceParentSpanId,
+          key: '',
+          operator: FilterOperator.IsNullOrEmpty,
+          type: 'string',
+        },
+        {
+          filterType: 'custom',
+          condition: 'AND',
+          hint: ColumnHint.Time,
+          key: '',
+          operator: FilterOperator.WithInGrafanaTimeRange,
+          type: 'datetime',
+        },
+      ],
+      meta: { isTraceIdMode: true, traceId: "a'b" },
+      limit: 100,
+    };
+
+    const sql = generateSql(opts);
+    // Uses the mapped column (not a hard-coded trace_id) and escapes the value.
+    expect(sql).toEqual(`SELECT * FROM "public"."e2e_traces" WHERE "traceID" = 'a''b' LIMIT 100`);
+    // Trace Search filters must not leak into the Trace ID lookup.
+    expect(sql).not.toContain('ParentSpanId');
+    expect(sql).not.toContain('$__timeFilter');
+  });
+
   it('generates trace search query', () => {
     const opts: QueryBuilderOptions = {
       database: 'default',
@@ -561,9 +624,8 @@ describe('SQL Generator', () => {
           filterType: 'custom',
           hint: ColumnHint.TraceParentSpanId,
           key: '',
-          operator: FilterOperator.IsEmpty,
+          operator: FilterOperator.IsNullOrEmpty,
           type: 'string',
-          value: ''
         },
         {
           condition: 'AND',
@@ -598,8 +660,8 @@ describe('SQL Generator', () => {
     const expectedSqlParts = [
       'SELECT "TraceId" as "traceID", "ServiceName" as "serviceName", "SpanName" as "operationName",',
       '"Timestamp" as "startTime", FLOOR("Duration" * 0.000001) AS "duration"',
-      'FROM "default"."otel_traces" WHERE ( "Timestamp" >= $__fromTime AND "Timestamp" <= $__toTime )',
-      'AND ( "ParentSpanId" = \'\' ) AND ( "Duration" > 0 ) ORDER BY "Timestamp" DESC, "Duration" DESC LIMIT 1000'
+      'FROM "default"."otel_traces" WHERE ( $__timeFilter("Timestamp") )',
+      'AND ( "ParentSpanId" IS NULL OR "ParentSpanId" = \'\' ) AND ( "Duration" > 0 ) ORDER BY "Timestamp" DESC, "Duration" DESC LIMIT 1000'
     ];
 
     const sql = generateSql(opts);
@@ -670,6 +732,23 @@ describe('getColumnIdentifier', () => {
     { input: { name: 'test with alias', alias: 'a' }, expected: `"test with alias" as "a"` },
     { input: { name: 'test_with_alias', alias: 'b' }, expected: `"test_with_alias" as "b"` },
     { input: { name: '"test" as a', alias: '' }, expected: `"test" as a` },
+    {
+      input: {
+        name: 'resource_attributes.service.version',
+        type: 'String',
+        alias: 'resource_attributes.service.version',
+        jsonPath: { column: 'resource_attributes', key: 'service.version' },
+      },
+      expected: `"resource_attributes"."service.version"::STRING as "resource_attributes.service.version"`,
+    },
+    {
+      input: {
+        name: 'span_attributes.gen_ai.usage.input_tokens',
+        type: 'Int64',
+        jsonPath: { column: 'span_attributes', key: 'gen_ai.usage.input_tokens' },
+      },
+      expected: `"span_attributes"."gen_ai.usage.input_tokens"::BIGINT as "span_attributes.gen_ai.usage.input_tokens"`,
+    },
   ];
 
   it.each(cases)('returns correct identifier (case %#)', (c) => {
@@ -818,6 +897,67 @@ describe('getFilters', () => {
     const sql = _testExports.getFilters(options);
     const expectedSql = '';
     expect(sql).toEqual(expectedSql);
+  });
+
+  it('emits JSON2 path SQL for jsonPath filters', () => {
+    const options = {
+      filters: [
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'span_attributes.gen_ai.system',
+          jsonPath: { column: 'span_attributes', key: 'gen_ai.system' },
+          operator: FilterOperator.Equals,
+          type: 'String',
+          value: 'openai',
+        },
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'span_attributes.gen_ai.usage.input_tokens',
+          jsonPath: { column: 'span_attributes', key: 'gen_ai.usage.input_tokens' },
+          operator: FilterOperator.GreaterThan,
+          type: 'Int64',
+          value: 10,
+        },
+      ],
+    } as QueryBuilderOptions;
+    const sql = _testExports.getFilters(options);
+    expect(sql).toEqual(
+      `( "span_attributes"."gen_ai.system"::STRING = 'openai' ) AND ( "span_attributes"."gen_ai.usage.input_tokens"::BIGINT > 10 )`
+    );
+  });
+
+  it('emits NULL OR empty for IsNullOrEmpty filters', () => {
+    const options = {
+      filters: [
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'parent_span_id',
+          operator: FilterOperator.IsNullOrEmpty,
+          type: 'String',
+        },
+      ],
+    } as QueryBuilderOptions;
+    const sql = _testExports.getFilters(options);
+    expect(sql).toEqual(`( "parent_span_id" IS NULL OR "parent_span_id" = '' )`);
+  });
+
+  it('keeps flattened v1 column identifiers without jsonPath', () => {
+    const options = {
+      filters: [
+        {
+          condition: 'AND',
+          filterType: 'custom',
+          key: 'span_attributes.gen_ai.system',
+          operator: FilterOperator.IsNotNull,
+          type: 'String',
+        },
+      ],
+    } as QueryBuilderOptions;
+    const sql = _testExports.getFilters(options);
+    expect(sql).toEqual(`( "span_attributes.gen_ai.system" IS NOT NULL )`);
   });
 
   it('returns correct IN clause for escaped and unescaped values', () => {

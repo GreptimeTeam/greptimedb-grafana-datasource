@@ -99,6 +99,15 @@ interface TableColumnPickListItem {
 }
 
 /**
+ * Marks a synthetic column that maps to a GreptimeDB JSON2 object key
+ * (e.g. span_attributes."gen_ai.system").
+ */
+export interface JsonPathRef {
+  column: string;
+  key: string;
+}
+
+/**
  * Represents a column retrieved from GreptimeDB
  */
 export interface TableColumn {
@@ -110,6 +119,10 @@ export interface TableColumn {
   sortable?: boolean;
   groupable?: boolean;
   aggregatable?: boolean;
+  /**
+   * When set, this suggestion is a JSON2 path under `jsonPath.column`, not a physical table column.
+   */
+  jsonPath?: JsonPathRef;
 }
 
 /**
@@ -156,6 +169,10 @@ export interface SelectedColumn {
   custom?: boolean;
   hint?: ColumnHint;
   columnName?: string;
+  /**
+   * When set, SQL generator emits a JSON2 path expression instead of a flat identifier.
+   */
+  jsonPath?: JsonPathRef;
 }
 
 export enum OrderByDirection {
@@ -192,6 +209,12 @@ export enum FilterOperator {
 
   IsNull = 'IS NULL',
   IsNotNull = 'IS NOT NULL',
+  /**
+   * Matches NULL or the empty string. GreptimeDB trace tables define
+   * parent_span_id as STRING NULL, and different writers store a root span's
+   * missing parent as either NULL or ''; this predicate covers both.
+   */
+  IsNullOrEmpty = 'IS NULL OR EMPTY',
   Equals = '=',
   NotEquals = '!=',
   LessThan = '<',
@@ -224,6 +247,10 @@ export interface CommonFilterProps {
    * key used when using a map type: exampleMap['mapKey']
    */
   mapKey?: string;
+  /**
+   * GreptimeDB JSON2 path: generates col."key"::TYPE instead of a flat identifier.
+   */
+  jsonPath?: JsonPathRef;
   type: string;
   condition: 'AND' | 'OR';
 
@@ -248,7 +275,11 @@ export interface CommonFilterProps {
 }
 
 export interface NullFilter extends CommonFilterProps {
-  operator: FilterOperator.IsAnything | FilterOperator.IsNull | FilterOperator.IsNotNull;
+  operator:
+    | FilterOperator.IsAnything
+    | FilterOperator.IsNull
+    | FilterOperator.IsNotNull
+    | FilterOperator.IsNullOrEmpty;
 }
 
 export interface BooleanFilter extends CommonFilterProps {
