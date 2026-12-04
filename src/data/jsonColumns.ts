@@ -18,6 +18,15 @@ export function isJsonColumnType(type: string | undefined | null): boolean {
 }
 
 /**
+ * True only for Greptime Json2 (Struct) columns. JSON2 supports
+ * `column."key"::TYPE`; plain Json columns do not, so builder key suggestions
+ * must be limited to Json2.
+ */
+export function isJson2ColumnType(type: string | undefined | null): boolean {
+  return Boolean(type) && type!.toLowerCase().startsWith('json2');
+}
+
+/**
  * True for JSON/JSON2 parent columns and sampled JSON path suggestions.
  * These are only supported in SELECT and WHERE, so GROUP BY / ORDER BY /
  * aggregate pickers must exclude them.

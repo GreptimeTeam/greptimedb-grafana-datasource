@@ -295,9 +295,9 @@ In Query Builder filters, JSON2 columns (e.g. Trace v2 `span_attributes`) are
 sampled for outermost keys and offered as suggestions. You can also pick the
 JSON column (e.g. `span_attributes`) and type/edit the key in the adjacent text
 box (e.g. `gen_ai.system`) — the key field stays editable. Sampling is
-best-effort (`LIMIT 200`) and may miss rare keys; current GreptimeDB releases do
-not expose `distinctJSONPathsAndTypes()`, so the same sampling path is used for
-both `Json` and `Json2` columns. Generated SQL:
+best-effort (`LIMIT 200`) and may miss rare keys. Only JSON2 (Struct) columns are
+sampled: plain `Json` columns use `json_get_*` functions, not the
+`column."key"` syntax, so they are not offered as builder suggestions. Generated SQL:
 
 ```sql
 "span_attributes"."gen_ai.system"::STRING = 'openai'

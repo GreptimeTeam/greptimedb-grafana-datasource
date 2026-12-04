@@ -302,6 +302,23 @@ describe('GreptimeDatasource', () => {
   });
 
   describe('fetchColumnsFromTable', () => {
+    it('only samples Json2 columns for key suggestions', async () => {
+      const ds = cloneDeep(mockDatasource);
+      const frame = arrayToDataFrame([
+        { name: 'span_attributes', type: 'Json2', table: 'table' },
+        { name: 'span_events', type: 'Json', table: 'table' },
+        { name: 'other', type: 'String', table: 'table' },
+      ]);
+      jest.spyOn(ds, 'query').mockImplementation((_request) => of({ data: [frame] }));
+      const sample = jest.spyOn(ds, 'fetchPathsForJSONColumns').mockResolvedValue([]);
+
+      await ds.fetchColumnsFromTable('db_name', 'table_name');
+
+      // Plain Json columns do not support column."key" syntax, so only Json2 is sampled.
+      expect(sample).toHaveBeenCalledTimes(1);
+      expect(sample).toHaveBeenCalledWith('db_name', 'table_name', 'span_attributes');
+    });
+
     it('sends a correct query when database and table names are provided', async () => {
       const ds = cloneDeep(mockDatasource);
       const frame = arrayToDataFrame([{ name: 'foo', type: 'string', table: 'table' }]);

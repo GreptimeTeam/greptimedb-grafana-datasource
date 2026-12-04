@@ -2,6 +2,7 @@ import {
   asJsonObject,
   collectJsonObjectKeys,
   formatJson2PathSql,
+  isJson2ColumnType,
   isJsonColumnType,
   jsonPathCastType,
   parseJsonPathFromFieldName,
@@ -16,6 +17,16 @@ describe('isJsonColumnType', () => {
 
   it.each(['String', 'Int64', undefined, ''])('rejects %s', (t) => {
     expect(isJsonColumnType(t)).toBe(false);
+  });
+});
+
+describe('isJson2ColumnType', () => {
+  it.each(['Json2', 'JSON2', 'json2'])('accepts %s', (t) => {
+    expect(isJson2ColumnType(t)).toBe(true);
+  });
+
+  it.each(['Json', 'JSON', 'json', 'String', undefined, ''])('rejects %s', (t) => {
+    expect(isJson2ColumnType(t)).toBe(false);
   });
 });
 

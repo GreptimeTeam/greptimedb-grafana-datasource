@@ -54,12 +54,12 @@ import { createElement as createReactElement, ReactNode } from 'react';
 import { dataFrameHasLogLabelWithName, transformQueryResponseWithTraceAndLogLinks } from './utils';
 import { replacePreservingBackendMacros } from './macroTemplate';
 import { prepareVariableQuerySql, interpolateDashboardVariables, filterEmptyScopedVars } from './variableQuerySql';
-import { collectJsonObjectKeys, isJsonColumnType } from './jsonColumns';
+import { collectJsonObjectKeys, isJson2ColumnType } from './jsonColumns';
 import { pluginVersion } from 'utils/version';
 import LogsContextPanel from 'components/LogsContextPanel';
 
 /**
- * Number of rows sampled per JSON / JSON2 column to discover keys. Current
+ * Number of rows sampled per JSON2 (Struct) column to discover keys. Current
  * GreptimeDB releases do not expose distinctJSONPathsAndTypes(), so keys are
  * collected client-side; keep this small to bound Explore schema-load cost.
  */
@@ -724,9 +724,10 @@ export class Datasource
   }
 
   /**
-   * Best-effort JSON / JSON2 key suggestions by sampling a small number of rows.
-   * Current GreptimeDB releases do not expose distinctJSONPathsAndTypes()/arrayJoin
-   * (and JSON2 Struct keys are not enumerable server-side), so keys are collected
+   * Best-effort JSON2 (Struct) key suggestions by sampling a small number of rows.
+   * Plain Json columns are not sampled: they use json_get_* functions, not the
+   * `column."key"` syntax this builder emits. Current GreptimeDB releases do not
+   * expose distinctJSONPathsAndTypes()/arrayJoin, so JSON2 keys are discovered
    * client-side. May miss rare keys.
    */
   async fetchPathsForJSONColumns(
@@ -793,7 +794,7 @@ export class Datasource
 
     const results = await Promise.all(
       columns
-        .filter(c => isJsonColumnType(c.type))
+        .filter(c => isJson2ColumnType(c.type))
         .map(c => this.fetchPathsForJSONColumns(database, table, c.name))
     );
 
