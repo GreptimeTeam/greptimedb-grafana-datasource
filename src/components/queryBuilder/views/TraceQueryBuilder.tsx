@@ -13,7 +13,7 @@ import useColumns from 'hooks/useColumns';
 import { BuilderOptionsReducerAction, setOtelEnabled, setOtelVersion, setOptions } from 'hooks/useBuilderOptionsState';
 import useIsNewQuery from 'hooks/useIsNewQuery';
 import { OtelVersionSelect } from '../OtelVersionSelect';
-import { useDefaultFilters, useOtelColumns, useTraceDefaultsOnMount } from './traceQueryBuilderHooks';
+import { useAttributeColumnBackfill, useDefaultColumns, useDefaultFilters, useOtelColumns, useTraceDefaultsOnMount } from './traceQueryBuilderHooks';
 import TraceIdInput from '../TraceIdInput';
 import { OrderByEditor, getOrderByOptions } from '../OrderByEditor';
 import { LimitEditor } from '../LimitEditor';
@@ -39,7 +39,7 @@ interface TraceQueryBuilderState {
   durationUnit: TimeUnit;
   tagsColumn: SelectedColumn[];
   serviceTagsColumn?: SelectedColumn[];
-  eventsColumnPrefix?: SelectedColumn;
+  eventsColumnPrefix?: SelectedColumn | string;
   traceId: string;
   orderBy: OrderBy[];
   limit: number;
@@ -76,6 +76,16 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
   }), [builderOptions]);
 
   const onOptionChange = useBuilderOptionChanges<TraceQueryBuilderState>(next => {
+    // LabeledInput for Events Prefix yields a string; normalize to SelectedColumn.
+    const eventsColumn =
+      typeof next.eventsColumnPrefix === 'string'
+        ? (next.eventsColumnPrefix.trim()
+            ? { name: next.eventsColumnPrefix.trim(), hint: ColumnHint.TraceEventsPrefix }
+            : undefined)
+        : next.eventsColumnPrefix?.name?.trim()
+          ? { ...next.eventsColumnPrefix, hint: ColumnHint.TraceEventsPrefix, name: next.eventsColumnPrefix.name.trim() }
+          : undefined;
+
     const nextColumns = [
       next.traceIdColumn,
       next.spanIdColumn,
@@ -86,9 +96,15 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
       next.durationTimeColumn,
       ...(next.tagsColumn ?? []),
       ...(next.serviceTagsColumn ?? []),
-      next.eventsColumnPrefix
-    ].filter(c => c !== undefined) as SelectedColumn[];
+      eventsColumn,
+    ].filter(
+      (c): c is SelectedColumn =>
+        typeof c === 'object' && c !== null && Boolean((c as SelectedColumn).name?.trim())
+    );
 
+    // Trace Search filters stay untouched when switching modes: Trace ID builds
+    // its own predicate from the trace ID column, so it must not consume or
+    // rewrite the search filters (doing so lost them on mode round-trips).
     builderOptionsDispatch(setOptions({
       columns: nextColumns,
       orderBy: next.orderBy,
@@ -103,7 +119,16 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
   }, builderState);
 
   useTraceDefaultsOnMount(datasource, isNewQuery, builderOptions, builderOptionsDispatch);
-  useOtelColumns(builderState.otelEnabled, builderState.otelVersion, builderOptionsDispatch);
+  useOtelColumns(builderState.otelEnabled, builderState.otelVersion, builderOptions.table, isNewQuery, builderOptionsDispatch);
+  useDefaultColumns(datasource, builderOptions.table, builderState.otelEnabled, isNewQuery, builderOptionsDispatch);
+  useAttributeColumnBackfill(
+    allColumns,
+    builderOptions.table,
+    builderState.otelEnabled,
+    builderOptions.columns,
+    isNewQuery,
+    builderOptionsDispatch
+  );
   useDefaultFilters(builderOptions.table, builderState.isTraceIdMode, isNewQuery, builderOptionsDispatch);
 
   const configWarning = showConfigWarning && (
@@ -264,8 +289,18 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
             disabled={builderState.otelEnabled}
             label={labels.columns.eventsPrefix.label}
             tooltip={labels.columns.eventsPrefix.tooltip}
-            value={builderState.eventsColumnPrefix?.name || ''}
-            onChange={onOptionChange('eventsColumnPrefix')}
+            value={
+              typeof builderState.eventsColumnPrefix === 'string'
+                ? builderState.eventsColumnPrefix
+                : builderState.eventsColumnPrefix?.name || ''
+            }
+            onChange={(value) =>
+              onOptionChange('eventsColumnPrefix')(
+                value.trim()
+                  ? { name: value.trim(), hint: ColumnHint.TraceEventsPrefix }
+                  : undefined
+              )
+            }
           />
         </div>
       </Collapse>
@@ -280,14 +315,17 @@ export const TraceQueryBuilder = (props: TraceQueryBuilderProps) => {
           onOrderByChange={onOptionChange('orderBy')}
         />
         <LimitEditor limit={builderState.limit} onLimitChange={onOptionChange('limit')} />
-        <FiltersEditor
-          allColumns={allColumns}
-          filters={builderState.filters}
-          onFiltersChange={onOptionChange('filters')}
-          datasource={datasource}
-          database={builderOptions.database}
-          table={builderOptions.table}
-        />
+        {/* Filters belong to Trace Search; Trace ID is an exact lookup. */}
+        {!builderState.isTraceIdMode && (
+          <FiltersEditor
+            allColumns={allColumns}
+            filters={builderState.filters}
+            onFiltersChange={onOptionChange('filters')}
+            datasource={datasource}
+            database={builderOptions.database}
+            table={builderOptions.table}
+          />
+        )}
       </Collapse>
       {builderState.isTraceIdMode && <TraceIdInput traceId={builderState.traceId} onChange={onOptionChange('traceId')} />}
     </div>

@@ -111,6 +111,9 @@ describe('useConfigDefaults', () => {
       durationColumn: 'duration_nano',
       durationUnit: TimeUnit.Nanoseconds,
       startTimeColumn: 'timestamp',
+      tagsColumn: 'span_attributes',
+      serviceTagsColumn: 'resource_attributes',
+      eventsColumnPrefix: 'span_events',
     }
   };
 
@@ -251,7 +254,10 @@ describe('useConfigDefaults', () => {
           defaultTable: 'not_default_logs'
         },
         traces: {
-          defaultTable: ''
+          defaultTable: '',
+          tagsColumn: 'span_attributes',
+          serviceTagsColumn: 'resource_attributes',
+          eventsColumnPrefix: 'span_events',
         }
       }
     };

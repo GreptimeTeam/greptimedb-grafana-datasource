@@ -1,8 +1,16 @@
 import React, { useEffect, useRef } from 'react';
 import { Datasource } from 'data/GreptimeDatasource';
 import otel from 'otel';
-import { ColumnHint, DateFilterWithoutValue, Filter, FilterOperator, NullFilter, NumberFilter, OrderBy, OrderByDirection, QueryBuilderOptions, SelectedColumn, StringFilter } from 'types/queryBuilder';
+import { ColumnHint, DateFilterWithoutValue, Filter, FilterOperator, NullFilter, NumberFilter, OrderBy, OrderByDirection, QueryBuilderOptions, SelectedColumn, StringFilter, TableColumn } from 'types/queryBuilder';
 import { BuilderOptionsReducerAction, setOptions } from 'hooks/useBuilderOptionsState';
+
+/** Hints that are often missing from older datasource defaults but exist on OTel tables. */
+const ATTRIBUTE_COLUMN_HINTS: ColumnHint[] = [
+  ColumnHint.TraceTags,
+  ColumnHint.TraceServiceTags,
+  ColumnHint.TraceEventsPrefix,
+  ColumnHint.TraceStatusCode,
+];
 
 /**
  * Loads the default configuration for new queries. (Only runs on new queries)
@@ -40,17 +48,31 @@ export const useTraceDefaultsOnMount = (datasource: Datasource, isNewQuery: bool
 };
 
 /**
- * Sets OTEL Trace columns automatically when OTEL is enabled
- * Does not run if OTEL is already enabled, only when it's changed.
+ * Sets OTEL Trace columns automatically when OTEL is enabled.
+ * Applies for a new query, when the table changes (SetTable resets columns),
+ * or when the user turns OTel on. An existing query's saved columns are never
+ * overwritten on mount.
  */
-export const useOtelColumns = (otelEnabled: boolean, otelVersion: string, builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>) => {
-  const didSetColumns = useRef<boolean>(false);
+export const useOtelColumns = (
+  otelEnabled: boolean,
+  otelVersion: string,
+  table: string,
+  isNewQuery: boolean,
+  builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>
+) => {
+  // Existing queries already carry their column mapping; only initialize when
+  // there was no value yet (new query / table reset / OTel toggled on).
+  const didSetColumns = useRef<boolean>(!isNewQuery);
+  const lastTable = useRef<string>(table || '');
   if (!otelEnabled) {
+    didSetColumns.current = false;
+  }
+  if (table !== lastTable.current) {
     didSetColumns.current = false;
   }
 
   useEffect(() => {
-    if (!otelEnabled || didSetColumns.current) {
+    if (!otelEnabled || !table || didSetColumns.current) {
       return;
     }
 
@@ -65,6 +87,7 @@ export const useOtelColumns = (otelEnabled: boolean, otelVersion: string, builde
       columns.push({ name, hint });
     });
 
+    lastTable.current = table;
     builderOptionsDispatch(setOptions({
       columns,
       meta: {
@@ -72,7 +95,113 @@ export const useOtelColumns = (otelEnabled: boolean, otelVersion: string, builde
       }
     }));
     didSetColumns.current = true;
-  }, [otelEnabled, otelVersion, builderOptionsDispatch]);
+  }, [otelEnabled, otelVersion, table, builderOptionsDispatch]);
+};
+
+/**
+ * Applies datasource default trace columns when the table changes.
+ * SetTable resets the editor (clears columns); this re-seeds them the same way
+ * first-load does via useTraceDefaultsOnMount. Skips when OTel is enabled —
+ * useOtelColumns owns that path.
+ */
+export const useDefaultColumns = (
+  datasource: Datasource,
+  table: string,
+  otelEnabled: boolean,
+  isNewQuery: boolean,
+  builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>
+) => {
+  const appliedDefaultColumns = useRef<boolean>(!isNewQuery);
+  const lastTable = useRef<string>(table || '');
+  if (table !== lastTable.current) {
+    appliedDefaultColumns.current = false;
+  }
+
+  useEffect(() => {
+    if (!table || appliedDefaultColumns.current || otelEnabled) {
+      return;
+    }
+
+    const defaultColumns = datasource.getDefaultTraceColumns();
+    const nextColumns: SelectedColumn[] = [];
+    for (let [hint, colName] of defaultColumns) {
+      nextColumns.push({ name: colName, hint });
+    }
+
+    lastTable.current = table;
+    appliedDefaultColumns.current = true;
+
+    if (nextColumns.length === 0) {
+      return;
+    }
+
+    builderOptionsDispatch(setOptions({
+      columns: nextColumns,
+      meta: {
+        traceDurationUnit: datasource.getDefaultTraceDurationUnit(),
+      }
+    }));
+  }, [datasource, table, otelEnabled, builderOptionsDispatch]);
+};
+
+/**
+ * After table schema loads, fill any missing attribute-column hints
+ * (tags / service tags / events / status) when the physical OTel column names
+ * are present. Only runs for a new query or after a table switch (where the
+ * editor was reset); an existing query's saved columns are left untouched.
+ */
+export const useAttributeColumnBackfill = (
+  allColumns: readonly TableColumn[],
+  table: string,
+  otelEnabled: boolean,
+  currentColumns: SelectedColumn[] | undefined,
+  isNewQuery: boolean,
+  builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>
+) => {
+  // Existing queries already have explicit columns; do not auto-fill them.
+  const applied = useRef<boolean>(!isNewQuery);
+  const lastTable = useRef<string>(table || '');
+  if (table !== lastTable.current) {
+    lastTable.current = table;
+    applied.current = false;
+  }
+
+  useEffect(() => {
+    if (otelEnabled || !table || allColumns.length === 0 || applied.current) {
+      return;
+    }
+
+    const existingHints = new Set(
+      (currentColumns || []).map(c => c.hint).filter((h): h is ColumnHint => Boolean(h))
+    );
+    const missingHints = ATTRIBUTE_COLUMN_HINTS.filter(h => !existingHints.has(h));
+
+    const available = new Map(allColumns.map(c => [c.name.toLowerCase(), c.name]));
+    const otelMap = otel.getLatestVersion().traceColumnMap;
+    const additions: SelectedColumn[] = [];
+
+    for (const hint of missingHints) {
+      const otelName = otelMap.get(hint);
+      if (!otelName) {
+        continue;
+      }
+      const physicalName = available.get(otelName.toLowerCase());
+      if (!physicalName) {
+        continue;
+      }
+      additions.push({ name: physicalName, hint });
+    }
+
+    // Mark done even when nothing to add, so we don't keep re-checking on edits.
+    applied.current = true;
+    if (additions.length === 0) {
+      return;
+    }
+
+    builderOptionsDispatch(setOptions({
+      columns: [...(currentColumns || []), ...additions],
+    }));
+  }, [allColumns, table, otelEnabled, currentColumns, builderOptionsDispatch]);
 };
 
 // Apply default filters on table change

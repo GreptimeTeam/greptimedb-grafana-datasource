@@ -54,17 +54,31 @@ export const useLogDefaultsOnMount = (datasource: Datasource, isNewQuery: boolea
 };
 
 /**
- * Sets OTEL Logs columns automatically when OTEL is enabled.
- * Does not run if OTEL is already enabled, only when it's changed.
+ * Sets OTEL Logs columns automatically for a new query, when the table changes
+ * (SetTable resets columns), or when OTel is turned on. An existing query's
+ * saved columns are not overwritten on mount.
  */
-export const useOtelColumns = (datasource: Datasource, otelEnabled: boolean, otelVersion: string, builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>) => {
-  const didSetColumns = useRef<boolean>(false);
+export const useOtelColumns = (
+  datasource: Datasource,
+  otelEnabled: boolean,
+  otelVersion: string,
+  table: string,
+  isNewQuery: boolean,
+  builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>
+) => {
+  // Existing queries already carry their column mapping; only initialize when
+  // there was no value yet (new query / table reset / OTel toggled on).
+  const didSetColumns = useRef<boolean>(!isNewQuery);
+  const lastTable = useRef<string>(table || '');
   if (!otelEnabled) {
+    didSetColumns.current = false;
+  }
+  if (table !== lastTable.current) {
     didSetColumns.current = false;
   }
 
   useEffect(() => {
-    if (!otelEnabled || didSetColumns.current) {
+    if (!otelEnabled || !table || didSetColumns.current) {
       return;
     }
 
@@ -78,25 +92,27 @@ export const useOtelColumns = (datasource: Datasource, otelEnabled: boolean, ote
     const includedColumns = new Set<string>();
     logColumnMap.forEach((name, hint) => {
       columns.push({ name, hint });
-      includedColumns.add(name);
+      includedColumns.add(name.toLowerCase());
     });
 
     if (datasource.shouldSelectLogContextColumns()) {
       const contextColumnNames = datasource.getLogContextColumnNames();
 
       for (let columnName of contextColumnNames) {
-        if (includedColumns.has(columnName)) {
+        const lower = columnName.toLowerCase();
+        if (includedColumns.has(lower)) {
           continue;
         }
 
         columns.push({ name: columnName });
-        includedColumns.add(columnName);
+        includedColumns.add(lower);
       }
     }
 
+    lastTable.current = table;
     builderOptionsDispatch(setOptions({ columns }));
     didSetColumns.current = true;
-  }, [datasource, otelEnabled, otelVersion, builderOptionsDispatch]);
+  }, [datasource, otelEnabled, otelVersion, table, builderOptionsDispatch]);
 };
 
 // Finds and selects a default log time column, updates when table changes

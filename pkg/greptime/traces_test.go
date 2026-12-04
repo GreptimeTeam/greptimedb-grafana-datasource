@@ -47,7 +47,7 @@ func TestTransformTraceDetailFrame_FoldsTags(t *testing.T) {
 	names := fieldNames(out)
 	assert.Equal(t, []string{
 		"traceID", "spanID", "parentSpanID", "operationName", "serviceName",
-		"startTime", "duration", "statusCode", "tags", "serviceTags",
+		"startTime", "duration", "statusCode", "tags", "serviceTags", "logs",
 	}, names)
 
 	assert.Equal(t, "t1", *out.Fields[0].At(0).(*string))
@@ -150,7 +150,74 @@ func TestTransformTraceDetailFrame_UnpacksJSON2Attributes(t *testing.T) {
 	assert.Equal(t, "opentelemetry", serviceTags[1]["value"])
 }
 
-func TestTransformTraceDetailFrame_AutoDiscoverFlattenedWithoutHints(t *testing.T) {
+func TestTransformTraceDetailFrame_UnpacksSpanEventsAsLogs(t *testing.T) {
+	events := `[{"attributes":{"content":"What is GreptimeDB?"},"name":"gen_ai.content.prompt","time":"2026-12-03 07:40:03.610217+0000"},{"attributes":{"content":"GreptimeDB is a unified observability database."},"name":"gen_ai.content.completion","time":"2026-12-03 07:40:03.610226+0000"}]`
+
+	frame := data.NewFrame("Result 1",
+		data.NewField("trace_id", nil, []*string{str("4445f88bbfbc0a75ffe4c51fae07c493")}),
+		data.NewField("span_id", nil, []*string{str("16a1fab963176f5c")}),
+		data.NewField("parent_span_id", nil, []*string{str("e1b8bc878c95d080")}),
+		data.NewField("service_name", nil, []*string{str("genai-demo")}),
+		data.NewField("span_name", nil, []*string{str("openai.chat.completions")}),
+		data.NewField("timestamp", nil, []time.Time{time.UnixMilli(1000)}),
+		data.NewField("duration_nano", nil, []*float64{f64(1_000_000)}),
+		data.NewField("span_events", nil, []*string{str(events)}),
+	)
+
+	columns := []BuilderColumn{
+		{Name: "span_events", Hint: hintTraceEventsPrefix},
+	}
+
+	out := TransformTraceDetailFrame(frame, columns, "nanoseconds")
+	require.NotNil(t, out)
+	assert.Contains(t, fieldNames(out), "logs")
+
+	logsField := out.Fields[len(out.Fields)-1]
+	require.Equal(t, "logs", logsField.Name)
+
+	var logs []map[string]any
+	require.NoError(t, json.Unmarshal(logsField.At(0).(json.RawMessage), &logs))
+	require.Len(t, logs, 2)
+
+	expectedTs := time.Date(2026, 12, 3, 7, 40, 3, 610217000, time.UTC).UnixMilli()
+	assert.Equal(t, expectedTs, int64(logs[0]["timestamp"].(float64)))
+	assert.Equal(t, "gen_ai.content.prompt", logs[0]["name"])
+	fields0 := logs[0]["fields"].([]any)
+	require.Len(t, fields0, 2)
+	assert.Equal(t, "event", fields0[0].(map[string]any)["key"])
+	assert.Equal(t, "gen_ai.content.prompt", fields0[0].(map[string]any)["value"])
+	assert.Equal(t, "content", fields0[1].(map[string]any)["key"])
+	assert.Equal(t, "What is GreptimeDB?", fields0[1].(map[string]any)["value"])
+
+	assert.Equal(t, "gen_ai.content.completion", logs[1]["name"])
+}
+
+func TestTransformTraceDetailFrame_SkipsEventsWithoutHint(t *testing.T) {
+	events := `[{"attributes":{"content":"x"},"name":"evt","time":"2026-12-03 07:40:03.610217+0000"}]`
+	frame := data.NewFrame("Result 1",
+		data.NewField("trace_id", nil, []*string{str("t1")}),
+		data.NewField("span_id", nil, []*string{str("s1")}),
+		data.NewField("service_name", nil, []*string{str("svc")}),
+		data.NewField("span_name", nil, []*string{str("op")}),
+		data.NewField("timestamp", nil, []time.Time{time.UnixMilli(1000)}),
+		data.NewField("duration_nano", nil, []*float64{f64(1_000_000)}),
+		data.NewField("span_events", nil, []*string{str(events)}),
+	)
+
+	// Builder columns exist but Events Prefix was cleared: skip span_events.
+	columns := []BuilderColumn{{Name: "trace_id", Hint: hintTraceID}}
+	out := TransformTraceDetailFrame(frame, columns, "nanoseconds")
+	require.NotNil(t, out)
+
+	logsField, idx := out.FieldByName("logs")
+	require.NotNil(t, logsField)
+	require.GreaterOrEqual(t, idx, 0)
+	var logs []map[string]any
+	require.NoError(t, json.Unmarshal(logsField.At(0).(json.RawMessage), &logs))
+	assert.Empty(t, logs)
+}
+
+func TestTransformTraceDetailFrame_NoAttributeHintsYieldsEmptyTags(t *testing.T) {
 	frame := data.NewFrame("Result 1",
 		data.NewField("trace_id", nil, []*string{str("t1")}),
 		data.NewField("span_id", nil, []*string{str("s1")}),
@@ -162,7 +229,72 @@ func TestTransformTraceDetailFrame_AutoDiscoverFlattenedWithoutHints(t *testing.
 		data.NewField("resource_attributes.service.version", nil, []*string{str("1")}),
 	)
 
+	// Builder columns mapped but no attribute hints: clearing keeps them empty.
+	columns := []BuilderColumn{{Name: "trace_id", Hint: hintTraceID}}
+	out := TransformTraceDetailFrame(frame, columns, "nanoseconds")
+	require.NotNil(t, out)
+
+	var tags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[7].At(0).(json.RawMessage), &tags))
+	assert.Empty(t, tags)
+
+	var serviceTags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[8].At(0).(json.RawMessage), &serviceTags))
+	assert.Empty(t, serviceTags)
+}
+
+func TestTransformTraceDetailFrame_AutoDiscoversWithoutBuilderColumns(t *testing.T) {
+	events := `[{"attributes":{"content":"x"},"name":"evt","time":"2026-12-03 07:40:03.610217+0000"}]`
+	frame := data.NewFrame("Result 1",
+		data.NewField("trace_id", nil, []*string{str("t1")}),
+		data.NewField("span_id", nil, []*string{str("s1")}),
+		data.NewField("service_name", nil, []*string{str("api")}),
+		data.NewField("span_name", nil, []*string{str("op")}),
+		data.NewField("timestamp", nil, []time.Time{time.UnixMilli(1000)}),
+		data.NewField("duration_nano", nil, []*float64{f64(1_000_000)}),
+		data.NewField("span_attributes", nil, []*string{str(`{"gen_ai.system":"openai"}`)}),
+		data.NewField("resource_attributes", nil, []*string{str(`{"service.version":"1"}`)}),
+		data.NewField("scope_attributes", nil, []*string{str(`{"scope.extra":"v"}`)}),
+		data.NewField("span_events", nil, []*string{str(events)}),
+	)
+
+	// Raw SQL `SELECT *` has no builder columns: discover attributes/events.
 	out := TransformTraceDetailFrame(frame, nil, "nanoseconds")
+	require.NotNil(t, out)
+
+	var tags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[7].At(0).(json.RawMessage), &tags))
+	assert.Contains(t, tags, map[string]any{"key": "gen_ai.system", "value": "openai"})
+	assert.Contains(t, tags, map[string]any{"key": "scope.extra", "value": "v"})
+
+	var serviceTags []map[string]any
+	require.NoError(t, json.Unmarshal(out.Fields[8].At(0).(json.RawMessage), &serviceTags))
+	assert.Contains(t, serviceTags, map[string]any{"key": "service.version", "value": "1"})
+
+	logsField, _ := out.FieldByName("logs")
+	require.NotNil(t, logsField)
+	var logs []map[string]any
+	require.NoError(t, json.Unmarshal(logsField.At(0).(json.RawMessage), &logs))
+	require.Len(t, logs, 1)
+}
+
+func TestTransformTraceDetailFrame_ExpandsFlattenedChildrenUnderHintPrefix(t *testing.T) {
+	frame := data.NewFrame("Result 1",
+		data.NewField("trace_id", nil, []*string{str("t1")}),
+		data.NewField("span_id", nil, []*string{str("s1")}),
+		data.NewField("service_name", nil, []*string{str("api")}),
+		data.NewField("span_name", nil, []*string{str("op")}),
+		data.NewField("timestamp", nil, []time.Time{time.UnixMilli(1000)}),
+		data.NewField("duration_nano", nil, []*float64{f64(1_000_000)}),
+		data.NewField("span_attributes.http.method", nil, []*string{str("GET")}),
+		data.NewField("resource_attributes.service.version", nil, []*string{str("1")}),
+	)
+
+	columns := []BuilderColumn{
+		{Name: "span_attributes", Hint: hintTraceTags},
+		{Name: "resource_attributes", Hint: hintTraceServiceTags},
+	}
+	out := TransformTraceDetailFrame(frame, columns, "nanoseconds")
 	require.NotNil(t, out)
 
 	var tags []map[string]any
@@ -175,6 +307,25 @@ func TestTransformTraceDetailFrame_AutoDiscoverFlattenedWithoutHints(t *testing.
 	require.NoError(t, json.Unmarshal(out.Fields[8].At(0).(json.RawMessage), &serviceTags))
 	require.Len(t, serviceTags, 1)
 	assert.Equal(t, "resource_attributes.service.version", serviceTags[0]["key"])
+}
+
+func TestTransformTraceDetailFrame_PrefersBuilderHintOverAlias(t *testing.T) {
+	frame := data.NewFrame("Result 1",
+		data.NewField("trace_id", nil, []*string{str("alias-id")}),
+		data.NewField("custom_trace_id", nil, []*string{str("hint-id")}),
+		data.NewField("span_id", nil, []*string{str("s1")}),
+		data.NewField("service_name", nil, []*string{str("api")}),
+		data.NewField("span_name", nil, []*string{str("op")}),
+		data.NewField("timestamp", nil, []time.Time{time.UnixMilli(1000)}),
+		data.NewField("duration_nano", nil, []*float64{f64(1_000_000)}),
+	)
+
+	columns := []BuilderColumn{
+		{Name: "custom_trace_id", Hint: hintTraceID},
+	}
+	out := TransformTraceDetailFrame(frame, columns, "nanoseconds")
+	require.NotNil(t, out)
+	assert.Equal(t, "hint-id", *out.Fields[0].At(0).(*string))
 }
 
 func TestFormatFrames_TraceDetail(t *testing.T) {
@@ -199,6 +350,7 @@ func TestFormatFrames_TraceDetail(t *testing.T) {
 	names := fieldNames(out[0])
 	assert.Contains(t, names, "tags")
 	assert.Contains(t, names, "serviceTags")
+	assert.Contains(t, names, "logs")
 }
 
 func fieldNames(frame *data.Frame) []string {

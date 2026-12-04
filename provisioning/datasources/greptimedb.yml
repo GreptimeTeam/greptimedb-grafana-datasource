@@ -12,15 +12,15 @@ datasources:
     access: proxy
     uid: dfsr7wolp7awwf
     isDefault: true
-    url: http://host.docker.internal:4000
+    url: http://greptimedb:4000
     orgId: 1
     jsonData:
-      host: http://host.docker.internal:4000
+      host: http://greptimedb:4000
       database: "public"
       username: ""
       logs:
         defaultDatabase: "public"
-        defaultTable: "genai_conversations"
+        defaultTable: "e2e_logs"
         timeColumn: "timestamp"
         messageColumn: "body"
         levelColumn: "severity_text"
@@ -31,7 +31,7 @@ datasources:
           - "trace_id"
       traces:
         defaultDatabase: "public"
-        defaultTable: "opentelemetry_traces"
+        defaultTable: "e2e_traces"
         durationColumn: "duration_nano"
         durationUnit: "nanoseconds"
         operationNameColumn: "span_name"
@@ -40,5 +40,8 @@ datasources:
         spanIdColumn: "span_id"
         startTimeColumn: "timestamp"
         traceIdColumn: "trace_id"
+        tagsColumn: "span_attributes"
+        serviceTagsColumn: "resource_attributes"
+        eventsColumnPrefix: "span_events"
     secureJsonData:
       # password: ""

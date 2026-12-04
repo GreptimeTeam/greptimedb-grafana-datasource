@@ -123,6 +123,9 @@ describe('DatabaseTableSelect', () => {
       />
     ));
     expect(result.container.firstChild).not.toBeNull();
-    expect(result.container.firstChild?.childNodes).toHaveLength(2 * 2); // 2 components with a fragment of 2 components
+    // DatabaseSelect + TableSelect each render one wrapper div.
+    expect(result.container.firstChild?.childNodes).toHaveLength(2);
+    expect(result.getByTestId('query-builder-database-select')).toBeInTheDocument();
+    expect(result.getByTestId('query-builder-table-select')).toBeInTheDocument();
   });
 });
