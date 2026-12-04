@@ -244,6 +244,33 @@ describe('useAttributeColumnBackfill', () => {
 
     expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
   });
+
+  it('does not re-backfill after the user clears an attribute column', () => {
+    const builderOptionsDispatch = jest.fn();
+    const withEvents: SelectedColumn[] = [
+      { name: 'timestamp', hint: ColumnHint.Time },
+      { name: 'span_attributes', hint: ColumnHint.TraceTags },
+      { name: 'resource_attributes', hint: ColumnHint.TraceServiceTags },
+      { name: 'span_events', hint: ColumnHint.TraceEventsPrefix },
+    ];
+    const clearedEvents: SelectedColumn[] = [
+      { name: 'timestamp', hint: ColumnHint.Time },
+      { name: 'span_attributes', hint: ColumnHint.TraceTags },
+      { name: 'resource_attributes', hint: ColumnHint.TraceServiceTags },
+    ];
+
+    const hook = renderHook(
+      ({ columns }) =>
+        useAttributeColumnBackfill(tableColumns, 'opentelemetry_traces', false, columns, builderOptionsDispatch),
+      { initialProps: { columns: withEvents } }
+    );
+
+    // First pass: nothing missing → no dispatch, but table is marked backfilled.
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
+
+    hook.rerender({ columns: clearedEvents });
+    expect(builderOptionsDispatch).toHaveBeenCalledTimes(0);
+  });
 });
 
 describe('useDefaultFilters', () => {

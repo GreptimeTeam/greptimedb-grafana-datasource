@@ -138,8 +138,8 @@ export const useDefaultColumns = (
 /**
  * After table schema loads, fill any missing attribute-column hints
  * (tags / service tags / events / status) when the physical OTel column names
- * are present. Covers older datasource configs that never set these fields,
- * and first-load defaults that only mapped the core columns.
+ * are present. Runs at most once per table so clearing a field (e.g. Events
+ * Prefix) is not immediately overwritten by another backfill.
  */
 export const useAttributeColumnBackfill = (
   allColumns: readonly TableColumn[],
@@ -148,10 +148,14 @@ export const useAttributeColumnBackfill = (
   currentColumns: SelectedColumn[] | undefined,
   builderOptionsDispatch: React.Dispatch<BuilderOptionsReducerAction>
 ) => {
-  const lastKey = useRef<string>('');
+  const backfilledTable = useRef<string>('');
 
   useEffect(() => {
     if (otelEnabled || !table || allColumns.length === 0) {
+      return;
+    }
+    // Already attempted backfill for this table — respect later user edits.
+    if (backfilledTable.current === table) {
       return;
     }
 
@@ -159,14 +163,6 @@ export const useAttributeColumnBackfill = (
       (currentColumns || []).map(c => c.hint).filter((h): h is ColumnHint => Boolean(h))
     );
     const missingHints = ATTRIBUTE_COLUMN_HINTS.filter(h => !existingHints.has(h));
-    if (missingHints.length === 0) {
-      return;
-    }
-
-    const key = `${table}:${missingHints.join(',')}:${allColumns.map(c => c.name).join(',')}`;
-    if (key === lastKey.current) {
-      return;
-    }
 
     const available = new Map(allColumns.map(c => [c.name.toLowerCase(), c.name]));
     const otelMap = otel.getLatestVersion().traceColumnMap;
@@ -184,7 +180,8 @@ export const useAttributeColumnBackfill = (
       additions.push({ name: physicalName, hint });
     }
 
-    lastKey.current = key;
+    // Mark done even when nothing to add, so we don't keep re-checking on edits.
+    backfilledTable.current = table;
     if (additions.length === 0) {
       return;
     }
