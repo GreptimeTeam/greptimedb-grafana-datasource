@@ -255,6 +255,10 @@ To view a trace waterfall, either:
 - Switch mode to **Trace ID** and enter a trace ID
 - Click a `trace_id` cell in the Trace Search table → "View trace"
 
+Trace ID mode is an exact lookup: it queries only the configured **Trace Id
+Column** and does not apply Trace Search filters (root span / duration), so the
+waterfall always contains every span of that trace.
+
 | Setting | Description | Default |
 |:--------|:------------|---------|
 | **Trace Mode** | `Trace Search` or `Trace ID` | |

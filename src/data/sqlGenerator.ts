@@ -100,24 +100,15 @@ const generateTraceIdQuery = (options: QueryBuilderOptions): string => {
   queryParts.push('FROM');
   queryParts.push(getTableIdentifier(database, table));
 
-  const hasTraceIdFilter = options.meta?.isTraceIdMode && options.meta?.traceId;
-  const filterParts = getFilters(options);
-
-  if (hasTraceIdFilter || filterParts) {
+  // Trace ID mode is an exact span lookup. Use only the configured trace ID
+  // column — Trace Search filters (root span / duration / service) must not
+  // leak into the waterfall or they would hide child spans.
+  const traceId = options.meta?.traceId;
+  if (traceId) {
+    const traceIdColumn = getColumnByHint(options, ColumnHint.TraceId)?.name || 'trace_id';
+    const escapedTraceId = String(traceId).replace(/'/g, "''");
     queryParts.push('WHERE');
-  }
-
-  if (hasTraceIdFilter) {
-    const traceId = options.meta!.traceId;
-    queryParts.push(`trace_id = '${traceId}'`);
-  }
-
-  if (filterParts) {
-    if (hasTraceIdFilter) {
-      queryParts.push('AND');
-    }
-
-    queryParts.push(filterParts);
+    queryParts.push(`${escapeIdentifier(traceIdColumn)} = '${escapedTraceId}'`);
   }
 
   const orderBy = getOrderBy(options);
