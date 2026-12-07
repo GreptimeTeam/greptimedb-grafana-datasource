@@ -333,17 +333,17 @@ GreptimeDB-compatible SQL.
 | `$__timeFilter_ms(col)` | Same (ms precision) |
 | `$__fromTime` | Start time as ISO string |
 | `$__toTime` | End time as ISO string |
-| `$fromTime_ms` | Start time as ms ISO string |
-| `$toTime_ms` | End time as ms ISO string |
+| `$__fromTime_ms` | Start time as ms ISO string |
+| `$__toTime_ms` | End time as ms ISO string |
 
 ### Time Interval
 
 | Macro | Expands To |
 |-------|-----------|
-| `$__timeInterval(col)` | `date_bin('<interval>', "col")` |
-| `$__timeInterval_ms(col)` | `date_bin('<interval>', "col")` (ms) |
+| `$__timeInterval(col)` | `date_bin('<interval>', col)` (column not quoted) |
+| `$__timeInterval_ms(col)` | `date_bin('<interval>', "col")` (ms; column quoted) |
 | `$__interval` | Panel interval literal (e.g. `15s`) |
-| `$interval_s` | Panel interval in seconds (e.g. `15`) |
+| `$__interval_s` | Panel interval in seconds (e.g. `15`) |
 
 ### Date Filters
 
@@ -357,14 +357,21 @@ GreptimeDB-compatible SQL.
 
 | Macro | Expands To |
 |-------|-----------|
-| `$__conditionalAll(col)` | All selected → `1=1`; otherwise → `col IN (values)` |
+| `$__conditionalAll(condition, $variable)` | Variable is All/empty → `1=1`; otherwise keep `condition` as written |
+
+Example:
+
+```sql
+WHERE $__conditionalAll(host IN (${host:singlequote}), $host)
+```
 
 ### Identifier Quoting
 
-The plugin automatically adds double quotes around column names in macros.
+The plugin automatically adds double quotes around column names in most macros.
 `$__timeFilter(timestamp)` and `$__timeFilter("timestamp")` both expand to
-`"timestamp" >= 'ISO1' AND "timestamp" <= 'ISO2'`. The `date_bin` function
-does NOT quote its column argument: `date_bin('15s', ts)`.
+`"timestamp" >= 'ISO1' AND "timestamp" <= 'ISO2'`.
+`$__timeInterval(col)` leaves the column unquoted (`date_bin('15s', ts)`);
+`$__timeInterval_ms(col)` quotes it (`date_bin('15s', "ts")`).
 
 ## Development
 
