@@ -42,7 +42,7 @@ const LogLevelColor = {
 };
 
 function getThemeColor(dark: string, light: string): string {
-  return config.bootData.user.lightTheme ? light : dark;
+  return config.theme2.isLight ? light : dark;
 }
 
 /**
